@@ -1,5 +1,7 @@
+import csv
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from sqlalchemy import Engine
@@ -21,10 +23,12 @@ from models.trigger import WorkflowTriggerLog
 from models.workflow import WorkflowAppLog, WorkflowAppLogCreatedFrom, WorkflowRun, WorkflowType
 from repositories import workflow_app_log_query_repository
 from repositories.workflow_app_log_query_repository import WorkflowAppLogQueryRepository
+from services.retention.workflow_run.log_export_csv import WorkflowLogCsvWriter
 from services.retention.workflow_run.log_export_service import WorkflowLogExportFilters, WorkflowLogExportScope
 from services.workflow_app_log_query_service import (
     WorkflowAppLogAccount,
     WorkflowAppLogEndUser,
+    WorkflowAppLogQueryService,
 )
 
 
@@ -162,6 +166,52 @@ def test_export_counts_and_reads_live_runs_once_across_batches(
         )
         == 0
     )
+
+
+def test_workflow_csv_exports_only_query_and_writes_unicode_as_utf8(
+    sqlite_session_factory: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """Project the query from input JSON while preserving the response's existing JSON behavior."""
+    malformed = r'{"sys.user_id": "internal-id", "query": "\u4f60"'
+    lone_surrogate = r'{"value": "\ud800"}'
+    plain_text = "Plain text, with a comma\nand a line break"
+    data = (
+        (
+            "escaped",
+            r'{"query": "\u4f60\u597d, \\u4f60", "sys.user_id": "internal-id", "text": "other input"}',
+            r'{"text": "\ud83d\ude00"}',
+        ),
+        ("invalid", malformed, lone_surrogate),
+        ("missing", '{"text": "other input", "sys.query": "system query"}', plain_text),
+        ("surrogate", r'{"query": "\u4f60\ud800", "sys.user_id": "internal-id"}', plain_text),
+        ("structured", r'{"query": {"text": "\u4f60"}, "sys.user_id": "internal-id"}', plain_text),
+    )
+    with sqlite_session_factory.begin() as session:
+        for log_id, inputs, outputs in data:
+            log = _log(
+                log_id, created_by="actor-1", created_by_role=CreatorUserRole.ACCOUNT, created_at=datetime(2026, 1, 1)
+            )
+            run = _run(log.workflow_run_id)
+            run.inputs, run.outputs = inputs, outputs
+            session.add_all([log, run])
+
+    repository = WorkflowAppLogQueryRepository(session_factory=sqlite_session_factory)
+    writer = WorkflowLogCsvWriter(logs=WorkflowAppLogQueryService(logs=repository))
+    scope = WorkflowLogExportScope(tenant_id="tenant-1", app_id="app-1")
+    path = tmp_path / "logs.csv"
+    with path.open("w", encoding="utf-8", newline="") as output:
+        assert writer.write_scoped_csv(scope=scope, filters=WorkflowLogExportFilters(), output=output) == len(data)
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        rows = {row["run_id"]: row for row in csv.DictReader(stream)}
+
+    escaped = rows["run-escaped"]
+    assert escaped["user_input"] == r"你好, \u4f60"
+    assert escaped["app_response"] == r'{"text": "\ud83d\ude00"}'
+    assert json.loads(escaped["app_response"]) == {"text": "😀"}
+    assert (rows["run-invalid"]["user_input"], rows["run-invalid"]["app_response"]) == ("", lone_surrogate)
+    assert (rows["run-missing"]["user_input"], rows["run-missing"]["app_response"]) == ("", plain_text)
+    assert rows["run-surrogate"]["user_input"] == r"你\ud800"
+    assert json.loads(rows["run-structured"]["user_input"]) == {"text": "你"}
 
 
 def test_get_paginated_returns_detached_actor_records_by_role_when_ids_overlap(

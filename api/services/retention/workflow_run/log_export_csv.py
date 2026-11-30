@@ -1,5 +1,6 @@
 """Generate the CSV for the published runs of one Workflow app."""
 
+import json
 from datetime import UTC
 from typing import TextIO
 
@@ -22,6 +23,25 @@ _LOG_CSV_COLUMNS = (
     "status",
     "trigger_by",
 )
+
+
+def _format_query_cell(value: str | None) -> str | None:
+    """Export the stored query alone, leaving the cell empty if it cannot be read."""
+    if value is None:
+        return None
+    try:
+        inputs = json.loads(value)
+        if not isinstance(inputs, dict) or (query := inputs.get("query")) is None:
+            return None
+        rendered = query if isinstance(query, str) else json.dumps(query, ensure_ascii=False)
+    except (ValueError, RecursionError):
+        return None
+    try:
+        rendered.encode("utf-8")
+    except UnicodeEncodeError:
+        # Keep escaped surrogates readable without restoring the other input fields.
+        return rendered.encode("utf-8", errors="backslashreplace").decode("utf-8")
+    return rendered
 
 
 class WorkflowLogCsvWriter:
@@ -64,7 +84,7 @@ class WorkflowLogCsvWriter:
                     "account_name": row.account_name,
                     "run_id": row.run_id,
                     "created_at": ensure_naive_utc(row.created_at).replace(tzinfo=UTC).isoformat(),
-                    "user_input": row.inputs,
+                    "user_input": _format_query_cell(row.inputs),
                     "app_response": row.outputs,
                     "status": row.status,
                     "trigger_by": row.trigger_by,
