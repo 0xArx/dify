@@ -1,4 +1,5 @@
 import type { DefaultValueForm } from './types'
+import { Checkbox } from '@langgenius/dify-ui/checkbox'
 import { Input } from '@langgenius/dify-ui/input'
 import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -25,9 +26,9 @@ const DefaultValue = ({ forms, onFormChange }: DefaultValueProps) => {
           const isInput = form.type === VarType.string || form.type === VarType.number
           const inputId = `${id}-${index}`
           return (
-            <div key={index} className="py-1">
+            <div key={form.key} className="py-1">
               <div className="mb-1 flex items-center">
-                {isInput ? (
+                {isInput || form.type === VarType.boolean ? (
                   <label htmlFor={inputId} className="me-1 system-sm-medium text-text-primary">
                     {form.key}
                   </label>
@@ -45,8 +46,18 @@ const DefaultValue = ({ forms, onFormChange }: DefaultValueProps) => {
                   onValueChange={(value) => onFormChange({ key: form.key, type: form.type, value })}
                 />
               )}
+              {form.type === VarType.boolean && (
+                <Checkbox
+                  id={inputId}
+                  checked={form.value === true}
+                  onCheckedChange={(value) =>
+                    onFormChange({ key: form.key, type: form.type, value })
+                  }
+                />
+              )}
               {(form.type === VarType.array ||
                 form.type === VarType.arrayNumber ||
+                form.type === VarType.arrayBoolean ||
                 form.type === VarType.arrayString ||
                 form.type === VarType.arrayObject ||
                 form.type === VarType.object) && (
