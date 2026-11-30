@@ -7,6 +7,7 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
+import { AppToaster } from '@/app/notifications/app-toaster'
 import { AccessMode } from '@/models/access-control'
 import { startWebAppAccountSession } from '@/service/webapp-auth'
 import { createTestQueryClient } from '@/test/query-client'
@@ -73,12 +74,13 @@ const profile: WebAccountProfileResponse = createWebAccountProfile({
   avatar_url: 'https://example.com/signed-avatar.png',
 })
 const queryClients: ReturnType<typeof createTestQueryClient>[] = []
-function renderMenu(props: ComponentProps<typeof TextGenerationMenu> = {}) {
+function renderMenu(props: ComponentProps<typeof TextGenerationMenu> = {}, showToasts = false) {
   const queryClient = createTestQueryClient()
   queryClients.push(queryClient)
   return render(
     <QueryClientProvider client={queryClient}>
       <TextGenerationMenu {...props} />
+      {showToasts && <AppToaster />}
     </QueryClientProvider>,
   )
 }
@@ -228,25 +230,21 @@ describe('TextGenerationMenu', () => {
     expect(within(nextAccountMenu).getByText('B')).toBeInTheDocument()
   })
 
-  it('keeps account actions available after a profile failure and retries from the menu', async () => {
+  it('reports a profile failure in a toast and keeps account actions available', async () => {
     const user = userEvent.setup()
     mockAccessMode = AccessMode.PUBLIC
     mockEntry = authenticatedEntry
     vi.mocked(fetch).mockResolvedValueOnce(
       Response.json({ code: 'unavailable', message: 'Profile unavailable' }, { status: 503 }),
     )
-    renderMenu({ data: siteInfo })
+    renderMenu({ data: siteInfo }, true)
 
+    expect(await screen.findByRole('dialog', { name: 'Profile unavailable' })).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'common.operation.more' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Profile unavailable')
-    expect(screen.getByRole('menuitem', { name: 'common.userProfile.logout' })).toBeEnabled()
-    expect(fetch).toHaveBeenCalledTimes(1)
-    await user.click(screen.getByRole('menuitem', { name: 'common.operation.retry' }))
-
-    expect(await screen.findByRole('button', { name: profile.name })).toBeInTheDocument()
-    expect(screen.getByRole('menu')).toBeInTheDocument()
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    expect(fetch).toHaveBeenCalledTimes(2)
+    const menu = within(screen.getByRole('menu'))
+    expect(menu.getByRole('menuitem', { name: 'common.userProfile.logout' })).toBeEnabled()
+    expect(menu.queryByText('Profile unavailable')).not.toBeInTheDocument()
+    expect(menu.queryByRole('menuitem', { name: 'common.operation.retry' })).not.toBeInTheDocument()
   })
 
   it('keeps the settings trigger for an anonymous personal account', async () => {
