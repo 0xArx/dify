@@ -9,10 +9,14 @@ from pydantic import Field
 from core.app.app_config.common.parameters_mapping import AppParametersDict, get_parameters_from_feature_dict
 from core.app.apps.agent_app.errors import AgentAppGeneratorError, AgentAppNotPublishedError
 from services.end_user_connections.errors import ConnectionError
-from services.entities.tool_connection_entities import ConnectionRevisions, ToolConnectionRequirement
+from services.end_user_connections.revision import ConnectionRevisions
 from services.errors.app import AppAbnormalStatusError, AppApiDisabledError
 from services.errors.workspace import WorkspaceArchivedError, WorkspaceNotFoundError
-from services.workflow.tool_authorization import requires_end_user_connections
+from services.workflow.tool_credentials import (
+    ToolConnectionRequirement,
+    get_tool_connection_requirements,
+    requires_end_user_connections,
+)
 
 
 class AppParameterConfig(NamedTuple):
@@ -158,7 +162,6 @@ class AppDefinitionQueryService:
         *,
         definitions: AppDefinitionQuery,
         builtin_icon_url_prefix: str,
-        get_connection_requirements: Callable[[Mapping[str, Any]], tuple[ToolConnectionRequirement, ...]],
         connection_revisions: ConnectionRevisions,
         plugin_verified: Callable[[str, str], bool],
         plugin_readme: Callable[[str, str, str], str],
@@ -167,7 +170,6 @@ class AppDefinitionQueryService:
         self._definitions = definitions
         self._connection_revisions = connection_revisions
         self._builtin_icon_url_prefix = builtin_icon_url_prefix
-        self._get_connection_requirements = get_connection_requirements
         self._plugin_verified = plugin_verified
         self._plugin_readme = plugin_readme
         self._plugin_asset = plugin_asset
@@ -244,7 +246,7 @@ class AppDefinitionQueryService:
         if config is None:
             raise AppDefinitionUnavailableError()
         try:
-            requirements = self._get_connection_requirements(config.graph) if config.graph is not None else ()
+            requirements = get_tool_connection_requirements(config.graph) if config.graph is not None else ()
             revision, providers = (
                 self._connection_revisions.resolve(tenant_id, app_id, config.graph)
                 if config.workflow_id is not None and config.graph is not None

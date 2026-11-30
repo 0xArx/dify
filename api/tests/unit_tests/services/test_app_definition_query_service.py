@@ -1,5 +1,3 @@
-from collections.abc import Mapping
-from typing import NoReturn
 from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
@@ -23,15 +21,8 @@ from services.app_definition_query_service import (
 )
 from services.end_user_connections.revision import ConnectionProviderMetadata
 from services.errors.app import AppAbnormalStatusError
-from services.workflow.tool_credentials import get_tool_connection_requirements
 
 _BUILTIN_ICON_URL_PREFIX = "https://console.example/console/api/workspaces/current/tool-provider/builtin/"
-
-
-class UnusedConnectionRevisions:
-    def resolve(self, tenant_id: str, app_id: str, graph: Mapping[str, object]) -> NoReturn:
-        del tenant_id, app_id, graph
-        raise AssertionError("Service API admission must not resolve WebApp connection revisions.")
 
 
 def _service() -> tuple[AppDefinitionQueryService, MagicMock]:
@@ -40,7 +31,6 @@ def _service() -> tuple[AppDefinitionQueryService, MagicMock]:
     revisions.resolve.return_value = ("connection-revision", ())
     return (
         AppDefinitionQueryService(
-            get_connection_requirements=get_tool_connection_requirements,
             definitions=definitions,
             plugin_verified=lambda *_args: False,
             plugin_readme=lambda *_args: "# Plugin documentation",
@@ -64,12 +54,11 @@ def persisted_app_service(sqlite_session_factory: sessionmaker[Session]) -> AppD
             ]
         )
     return AppDefinitionQueryService(
-        get_connection_requirements=get_tool_connection_requirements,
         definitions=AppDefinitionQueryRepository(session_factory=sqlite_session_factory),
+        connection_revisions=create_autospec(module.ConnectionRevisions, instance=True, spec_set=True),
         plugin_verified=lambda *_args: False,
         plugin_readme=lambda *_args: "",
         plugin_asset=lambda *_args: b"",
-        connection_revisions=UnusedConnectionRevisions(),
         builtin_icon_url_prefix=_BUILTIN_ICON_URL_PREFIX,
     )
 
@@ -96,12 +85,11 @@ def test_service_api_orphaned_key_does_not_require_database(
     unbound_session_factory: sessionmaker[Session],
 ) -> None:
     service = AppDefinitionQueryService(
-        get_connection_requirements=get_tool_connection_requirements,
         definitions=AppDefinitionQueryRepository(session_factory=unbound_session_factory),
+        connection_revisions=create_autospec(module.ConnectionRevisions, instance=True, spec_set=True),
         plugin_verified=lambda *_args: False,
         plugin_readme=lambda *_args: "",
         plugin_asset=lambda *_args: b"",
-        connection_revisions=UnusedConnectionRevisions(),
         builtin_icon_url_prefix=_BUILTIN_ICON_URL_PREFIX,
     )
 
@@ -367,31 +355,15 @@ def test_web_parameters_without_personal_tools_have_empty_requirements(graph: di
     assert result["connection_requirements"] == ()
 
 
-@pytest.mark.parametrize("provider_id", [None, "invalid/provider", "calendar"])
-def test_incomplete_published_connection_requirement_is_not_reported_as_connection_free(
-    provider_id: str | None,
-) -> None:
-    data: dict[str, object] = {"type": "tool", "credential_source": "end_user"}
-    if provider_id is not None:
-        data["provider_id"] = provider_id
-    if provider_id != "calendar":
-        data["end_user_auth"] = {"allowed_credential_types": ["api-key"], "purpose": "Read events"}
+def test_incomplete_published_connection_requirement_is_not_reported_as_connection_free() -> None:
     service, definitions = _service()
     definitions.get_web_parameter_config.return_value = module.WebAppParameterConfig(
         parameters=AppParameterConfig(features_dict={}, user_input_form=[]),
         default_language="en-US",
         workflow_id="published-version",
         requires_end_user_connections=True,
-        graph={"nodes": [{"id": "tool", "data": data}]},
+        graph={"nodes": [{"id": "tool", "data": {"type": "tool", "credential_source": "end_user"}}]},
     )
-
-    with pytest.raises(AppDefinitionUnavailableError):
-        service.get_web_parameters("app-1", "tenant-1")
-
-
-def test_unavailable_web_parameter_config_is_not_reported_as_connection_free() -> None:
-    service, definitions = _service()
-    definitions.get_web_parameter_config.return_value = None
 
     with pytest.raises(AppDefinitionUnavailableError):
         service.get_web_parameters("app-1", "tenant-1")

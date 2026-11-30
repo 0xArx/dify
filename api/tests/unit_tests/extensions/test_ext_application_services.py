@@ -129,6 +129,7 @@ from services.installed_app_access_service import (
 )
 from services.installed_app_generation_adapters import AppGenerateServiceRuntime as InstalledAppGenerateServiceRuntime
 from services.installed_app_generation_service import InstalledAppGenerationService
+from services.installed_app_service import InstalledAppListMode
 from services.knowledge.api_key_service import DatasetApiKeyService
 from services.knowledge.dataset_access import DatasetAccessService
 from services.knowledge.datasets.adapters import SQLAlchemyDatasetOperations
@@ -1848,7 +1849,7 @@ def test_installed_app_management_composition_reads_real_installations_and_curre
             limit=1,
             app_id=None,
             name=None,
-            mode="all",
+            mode=InstalledAppListMode.ALL,
         )
         assert page.editable is True
         assert page.has_more is False
@@ -2184,7 +2185,7 @@ def test_account_passport_exchange_is_controlled_by_configuration_in_every_editi
     enabled: bool,
 ) -> None:
     from libs.passport import PassportService
-    from models.model import EndUser
+    from models.model import AppModelConfig, EndUser
     from services.enterprise.enterprise_service import WebAppSettings
     from services.web_passport_service import WebPassportAccountExchangeDisabledError
     from tests.helpers.unit.config_override import apply_config_overrides
@@ -2197,7 +2198,7 @@ def test_account_passport_exchange_is_controlled_by_configuration_in_every_editi
     monkeypatch.setattr(
         EnterpriseService.WebAppAuth,
         "get_app_access_mode_by_id",
-        MagicMock(return_value=WebAppSettings(accessMode="public")),
+        lambda *_args, **_kwargs: WebAppSettings(accessMode="public"),
     )
     account = Account(name="Consumer", email="consumer@example.com")
     sqlite_session.add(account)
@@ -2205,9 +2206,9 @@ def test_account_passport_exchange_is_controlled_by_configuration_in_every_editi
     sqlite_session.add(app_model)
     sqlite_session.flush()
     config = AppModelConfig(app_id=app_model.id)
-    config.id = str(uuid4())
-    app_model.app_model_config_id = config.id
     sqlite_session.add(config)
+    sqlite_session.flush()
+    app_model.app_model_config_id = config.id
     sqlite_session.add(
         Site(
             app_id=app_model.id,

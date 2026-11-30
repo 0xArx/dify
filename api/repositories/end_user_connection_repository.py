@@ -3,7 +3,7 @@
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from hashlib import sha256
-from typing import Any, cast
+from typing import Any
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -92,6 +92,13 @@ def _after_timestamp_and_id(
     return sa.and_(timestamp_column >= timestamp, sa.or_(timestamp_column > timestamp, id_column > row_id))
 
 
+def _affected_rows(result: object) -> int:
+    """Read the count of a row mutation or fail before treating it as successful."""
+    if not isinstance(result, CursorResult):
+        raise RuntimeError("Connection mutation did not return a row count.")
+    return result.rowcount
+
+
 def _activity_at_least(now: datetime) -> sa.ColumnElement[datetime]:
     """Preserve monotonic activity even when requests commit out of clock order."""
     activity = EndUserConnection.last_active_at
@@ -120,13 +127,12 @@ class EndUserConnectionRepository:
                     sa.select(selection.id).where(*scope).order_by(selection.id).limit(batch_size).with_for_update()
                 ).all()
                 if selection_ids:
-                    deleted_ids = session.scalars(
+                    result = session.execute(
                         sa.delete(selection)
                         .where(*scope, selection.id.in_(selection_ids))
-                        .returning(selection.id)
                         .execution_options(synchronize_session=False)
-                    ).all()
-                    deleted += len(deleted_ids)
+                    )
+                    deleted += _affected_rows(result)
         return deleted
 
     def inactive_guests(
@@ -615,8 +621,7 @@ class EndUserConnectionRepository:
         ]
         if tenant_id is not None:
             scope.append(EndUserConnection.tenant_id == tenant_id)
-        changed = cast(
-            CursorResult,
+        changed = _affected_rows(
             session.execute(
                 sa.update(EndUserConnection)
                 .where(*scope)
@@ -630,8 +635,8 @@ class EndUserConnectionRepository:
                     }
                 )
                 .execution_options(synchronize_session=False)
-            ),
-        ).rowcount
+            )
+        )
         # Lock grants before live choices, matching Run acceptance. Correlated
         # deletes also avoid loading every grant or expanding large ID lists.
         if changed:
@@ -740,20 +745,21 @@ class EndUserConnectionRepository:
         Background expiry takes that fence before deleting. Expiry winners are
         already absent here; pending OAuth revocations never belong to an Account.
         """
-        result = session.execute(
-            sa.update(EndUserConnection)
-            .where(EndUserConnection.tenant_id == guest.tenant_id, *cls._owner(guest.owner))
-            .values(
-                {
-                    "account_id": account.account_id,
-                    "end_user_id": None,
-                    "revision": EndUserConnection.revision + 1,
-                    "updated_at": naive_utc_now(),
-                }
+        transferred = _affected_rows(
+            session.execute(
+                sa.update(EndUserConnection)
+                .where(EndUserConnection.tenant_id == guest.tenant_id, *cls._owner(guest.owner))
+                .values(
+                    {
+                        "account_id": account.account_id,
+                        "end_user_id": None,
+                        "revision": EndUserConnection.revision + 1,
+                        "updated_at": naive_utc_now(),
+                    }
+                )
             )
         )
-        assert isinstance(result, CursorResult)
-        return result.rowcount
+        return transferred
 
     @classmethod
     def transfer_guest_defaults(
@@ -1226,10 +1232,8 @@ class EndUserConnectionRepository:
                 values["last_active_at"] = _activity_at_least(naive_utc_now())
             if values:
                 values.update(revision=EndUserConnection.revision + 1, updated_at=naive_utc_now())
-                result = cast(
-                    CursorResult, session.execute(sa.update(EndUserConnection).where(*predicates).values(**values))
-                )
-                if result.rowcount != 1:
+                result = session.execute(sa.update(EndUserConnection).where(*predicates).values(**values))
+                if not isinstance(result, CursorResult) or result.rowcount != 1:
                     raise ConnectionConflictError()
                 row = session.scalar(
                     sa.select(EndUserConnection).where(
@@ -1263,10 +1267,8 @@ class EndUserConnectionRepository:
     def delete(self, context: ConnectionManagementContext, guard: ConnectionMutationGuard) -> None:
         with self._sessions.begin() as session:
             self._require_management_context(session, context, lock=True)
-            result = cast(
-                CursorResult, session.execute(sa.delete(EndUserConnection).where(*self._guard(context, guard)))
-            )
-            if result.rowcount != 1:
+            result = session.execute(sa.delete(EndUserConnection).where(*self._guard(context, guard)))
+            if not isinstance(result, CursorResult) or result.rowcount != 1:
                 raise ConnectionConflictError()
 
     def oauth_client_configuration(

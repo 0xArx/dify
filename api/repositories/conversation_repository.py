@@ -64,7 +64,6 @@ from services.entities.conversation_entities import (
     ConversationRef,
     ConversationScope,
     ConversationSort,
-    EndUserConversationRef,
     InstalledAppConversationRef,
     InstalledAppConversationScope,
 )
@@ -934,8 +933,6 @@ class ConversationRepository:
 
     def set_pinned(self, *, ref: ConversationRef, is_pinned: bool) -> None:
         with self._session_factory.begin() as session:
-            if dify_config.WEBAPP_ACCOUNT_PASSPORT_ENABLED and isinstance(ref, EndUserConversationRef):
-                self._resolve(session=session, ref=ref, lock=True)
             if isinstance(ref, InstalledAppConversationRef):
                 app = self._get_app(session=session, installed_app=ref.installed_app)
                 role = CreatorUserRole.ACCOUNT
@@ -957,8 +954,6 @@ class ConversationRepository:
                     )
                 role = CreatorUserRole.END_USER
                 actor_id = ref.end_user_id
-                if dify_config.WEBAPP_ACCOUNT_PASSPORT_ENABLED and app.mode in (AppMode.ADVANCED_CHAT, AppMode.CHAT):
-                    self._resolve(session=session, ref=ref, lock=True)
             pin = session.scalar(
                 select(PinnedConversation)
                 .where(
@@ -972,7 +967,7 @@ class ConversationRepository:
             if is_pinned:
                 if pin is not None:
                     return
-                _, conversation = self._resolve(session=session, ref=ref)
+                _, conversation = self._resolve(session=session, ref=ref, lock=True)
                 session.add(
                     PinnedConversation(
                         app_id=app.id,
@@ -987,7 +982,6 @@ class ConversationRepository:
 
     @classmethod
     def _resolve(cls, *, session: Session, ref: ConversationRef, lock: bool = False) -> tuple[App, Conversation]:
-        """Resolve current ownership; write callers lock Webapp conversations against migration."""
         if isinstance(ref, InstalledAppConversationRef):
             app = cls._get_app(session=session, installed_app=ref.installed_app)
             conversation = cls._get_conversation(
@@ -1012,16 +1006,9 @@ class ConversationRepository:
                 Conversation.is_deleted.is_(False),
             )
         )
+        if lock and dify_config.WEBAPP_ACCOUNT_PASSPORT_ENABLED:
+            statement = statement.with_for_update(of=Conversation)
         result = session.execute(statement).one_or_none()
-        if (
-            result is not None
-            and lock
-            and dify_config.WEBAPP_ACCOUNT_PASSPORT_ENABLED
-            and result[0].mode in (AppMode.ADVANCED_CHAT, AppMode.CHAT)
-        ):
-            result = session.execute(
-                statement.with_for_update(of=Conversation).execution_options(populate_existing=True)
-            ).one_or_none()
         if result is None:
             raise ConversationNotExistsError(
                 f"Conversation {ref.conversation_id} does not belong to this end user and app."

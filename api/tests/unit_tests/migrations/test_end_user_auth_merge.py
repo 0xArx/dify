@@ -77,8 +77,10 @@ def test_merge_has_one_acyclic_head_reaching_all_existing_revisions() -> None:
     configuration.set_main_option("script_location", str(Path(__file__).resolve().parents[3] / "migrations"))
     scripts = ScriptDirectory.from_config(configuration)
 
-    assert scripts.get_heads() == [migration.revision]
-    reachable_revisions = {revision.revision for revision in scripts.iterate_revisions(migration.revision, "base")}
+    head = scripts.get_current_head()
+    assert head is not None
+    reachable_revisions = {revision.revision for revision in scripts.iterate_revisions(head, "base")}
+    assert migration.revision in reachable_revisions
     assert set(migration.down_revision) <= reachable_revisions
     assert reachable_revisions == {revision.revision for revision in scripts.walk_revisions()}
 

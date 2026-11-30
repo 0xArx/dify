@@ -1,7 +1,6 @@
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import datetime
-from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -12,10 +11,12 @@ from sqlalchemy.orm import Session, sessionmaker
 from werkzeug.test import TestResponse
 
 from clients.plugin.auth_entities import OAuthRevokeResult
+from configs import dify_config
 from controllers.common import end_user_connection_oauth
 from controllers.console import bp as console_bp
 from controllers.web import bp, connection_oauth, connection_preflight, connections, wraps
 from enums import DeploymentEdition
+from extensions.ext_application_services import ApplicationServices
 from models.end_user_connection import EndUserConnection
 from models.model import App, EndUser
 from models.tools import ToolOAuthTenantClient
@@ -32,7 +33,7 @@ def harness(sqlite_session_factory: sessionmaker[Session], monkeypatch: pytest.M
 
 @pytest.fixture
 def client(
-    harness: OAuthHarness, monkeypatch: pytest.MonkeyPatch, config_overrides: Callable[..., None]
+    harness: OAuthHarness, monkeypatch: pytest.MonkeyPatch, application_service_graph: ApplicationServices
 ) -> Iterator[FlaskClient]:
     def identity() -> tuple[App, EndUser]:
         with harness.base.sessions() as session:
@@ -43,7 +44,8 @@ def client(
             return app, user
 
     monkeypatch.setattr(wraps, "decode_jwt_token", identity)
-    services = SimpleNamespace(
+    services = replace(
+        application_service_graph,
         end_user_connection_oauth=harness.service,
         end_user_connections=harness.base.service,
         end_user_connection_preflight=ConnectionPreflightService(
@@ -61,11 +63,9 @@ def client(
     monkeypatch.setattr(connection_oauth, "application_services", lambda: services)
     monkeypatch.setattr(end_user_connection_oauth, "application_services", lambda: services)
     monkeypatch.setattr(connections, "application_services", lambda: services)
-    config_overrides(
-        CONSOLE_API_URL="https://console-api.example",
-        APP_WEB_URL="https://web.example",
-        DEPLOYMENT_EDITION=DeploymentEdition.CLOUD,
-    )
+    monkeypatch.setattr(dify_config, "CONSOLE_API_URL", "https://console-api.example")
+    monkeypatch.setattr(dify_config, "APP_WEB_URL", "https://web.example")
+    monkeypatch.setattr(dify_config, "DEPLOYMENT_EDITION", DeploymentEdition.CLOUD)
     app = Flask(__name__)
     app.config["TESTING"] = True
     app.register_blueprint(bp)

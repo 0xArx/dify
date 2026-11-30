@@ -1,9 +1,10 @@
 import json
-from types import SimpleNamespace
+from dataclasses import replace
 
 import pytest
 
 from extensions import ext_application_services
+from extensions.ext_application_services import ApplicationServices
 from models.account import Account
 from models.model import App, AppMode
 from models.workflow import Workflow, WorkflowType
@@ -13,7 +14,9 @@ from tests.helpers.workflow_test_credentials import SCOPE, BuilderCredentialHarn
 
 
 @pytest.fixture
-def execution(monkeypatch: pytest.MonkeyPatch) -> tuple[App, Account, Workflow, BuilderCredentialHarness]:
+def execution(
+    monkeypatch: pytest.MonkeyPatch, application_service_graph: ApplicationServices
+) -> tuple[App, Account, Workflow, BuilderCredentialHarness]:
     graph = {"nodes": [tool_node("a")]}
     app = App(id=SCOPE.app_id, tenant_id=SCOPE.tenant_id, name="Test", mode=AppMode.WORKFLOW)
     user = Account(name="Builder", email="builder@example.com")
@@ -31,7 +34,7 @@ def execution(monkeypatch: pytest.MonkeyPatch) -> tuple[App, Account, Workflow, 
     monkeypatch.setattr(
         ext_application_services,
         "application_services",
-        lambda: SimpleNamespace(workflow_test_credentials=harness.service),
+        lambda: replace(application_service_graph, workflow_test_credentials=harness.service),
     )
     return app, user, workflow, harness
 
@@ -47,13 +50,11 @@ def test_worker_checks_its_loaded_graph_without_a_client_version(
     assert harness.calls == ["credential", "replacement"]
 
 
+@pytest.mark.parametrize(("field", "value"), [("version", "published"), ("app_id", "other"), ("tenant_id", "other")])
 def test_test_execution_does_not_accept_a_published_or_cross_app_workflow(
-    execution: tuple[App, Account, Workflow, BuilderCredentialHarness],
+    execution: tuple[App, Account, Workflow, BuilderCredentialHarness], field: str, value: str
 ) -> None:
     app, user, workflow, _ = execution
-    for field, value in [("version", "published"), ("app_id", "other"), ("tenant_id", "other")]:
-        original = getattr(workflow, field)
-        setattr(workflow, field, value)
-        with pytest.raises(CredentialError):
-            require_workflow_test_credentials(app=app, user=user, workflow=workflow, node_id=None)
-        setattr(workflow, field, original)
+    setattr(workflow, field, value)
+    with pytest.raises(CredentialError):
+        require_workflow_test_credentials(app=app, user=user, workflow=workflow, node_id=None)

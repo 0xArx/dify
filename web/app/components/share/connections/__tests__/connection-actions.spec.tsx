@@ -401,6 +401,21 @@ describe('Webapp connection actions', () => {
     expect(available()).toContainEqual(expect.objectContaining({ id: createdId, name: draft.name }))
   })
 
+  it('returns API key creation failures to the form without a duplicate toast', async () => {
+    const user = userEvent.setup()
+    const { backend } = installBackend()
+    backend.write = () => Response.json({ message: 'Invalid credentials' }, { status: 400 })
+    render(tree())
+    await ready()
+
+    await user.click(screen.getByRole('button', { name: 'Add connection' }))
+
+    await waitFor(() => expect(screen.getByLabelText('Action result')).toHaveTextContent('failed'))
+    expect(selections()).toEqual({ 'source-a': existingId, 'source-b': existingId })
+    expect(screen.getByLabelText('Mutation pending')).toHaveTextContent('false')
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
   it('persists a manual choice with all independent sources and the active conversation before enabling runs', async () => {
     const user = userEvent.setup()
     const pending = deferred<Response>()

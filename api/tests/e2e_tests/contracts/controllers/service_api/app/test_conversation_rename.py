@@ -39,7 +39,6 @@ from services.conversation_name_service import ConversationNameService
 from services.end_user_connection_adapters import PluginApiKeyCredentialGateway
 from services.end_user_connection_revision_adapters import PluginConnectionRevisions
 from services.resource_access_token_service import ResourceAccessTokenService
-from services.workflow.tool_credentials import get_tool_connection_requirements
 from tests.helpers.unit.model_factories import make_app, make_conversation, make_end_user, make_message
 from tests.helpers.unit.services.tracing_ports import untraced_scopes
 
@@ -176,14 +175,13 @@ def harness(sqlite_engine: Engine, sqlite_session_factory: sessionmaker[Session]
         app_definitions=AppDefinitionQueryService(
             definitions=AppDefinitionQueryRepository(session_factory=admission_factory),
             builtin_icon_url_prefix="",
-            get_connection_requirements=get_tool_connection_requirements,
-            plugin_verified=lambda *_args: False,
-            plugin_readme=PluginService.fetch_plugin_readme,
-            plugin_asset=PluginService.extract_asset,
             connection_revisions=PluginConnectionRevisions(
                 providers=PluginApiKeyCredentialGateway(auth=PluginCredentialAuthClient()),
                 snapshots=EndUserConnectionRepository(session_factory=admission_factory),
             ),
+            plugin_verified=PluginService.is_plugin_verified,
+            plugin_readme=PluginService.fetch_plugin_readme,
+            plugin_asset=PluginService.extract_asset,
         ),
         app_scoped_end_users=_EndUsers(
             AppScopedEndUserService(end_users=AppScopedEndUserRepo(session_factory=provision_factory))

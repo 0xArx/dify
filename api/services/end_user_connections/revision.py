@@ -4,18 +4,24 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from operator import itemgetter
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from pydantic import BaseModel, ConfigDict
 
 from constants.end_user_connections import ConnectionRevisionAcceptanceReason, OAuthClientSource
+from core.tools.entities.common_entities import I18nObject
 from libs.uuid_utils import UUIDStr
 from services.end_user_connections.entities import WebConnectionContext
-from services.entities import tool_connection_entities
 
 ConnectionRevision = UUIDStr
-ConnectionProviderMetadata = tool_connection_entities.ConnectionProviderMetadata
-ConnectionRevisions = tool_connection_entities.ConnectionRevisions
+
+
+class ConnectionProviderMetadata(NamedTuple):
+    provider: str
+    provider_label: I18nObject
+    plugin_unique_identifier: str
+    icon: str
+    icon_dark: str | None
 
 
 class OAuthClientContractSnapshot(BaseModel):
@@ -91,6 +97,12 @@ class ConnectionRevisionSnapshots(Protocol):
     def save_revision(self, snapshot: ConnectionContractSnapshot) -> str: ...
 
     def get_revision(self, tenant_id: str, app_id: str, revision: str) -> ConnectionContractSnapshot | None: ...
+
+
+class ConnectionRevisions(Protocol):
+    def resolve(
+        self, tenant_id: str, app_id: str, graph: Mapping[str, Any]
+    ) -> tuple[str, tuple[ConnectionProviderMetadata, ...]]: ...
 
 
 class ConnectionSelectionRevisions(Protocol):

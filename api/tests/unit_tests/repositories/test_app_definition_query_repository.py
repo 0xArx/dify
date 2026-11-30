@@ -1270,7 +1270,6 @@ def test_web_model_app_parameters_have_no_workflow_requirements(sqlite_session_f
         app = _persist_app(session)
         config = AppModelConfig(app_id=app.id, opening_statement="Hello", user_input_form="[]")
         session.add(config)
-        session.flush()
         app.app_model_config_id = config.id
     result = AppDefinitionQueryRepository(session_factory=sqlite_session_factory).get_web_parameter_config(
         _APP_ID, _TENANT_ID

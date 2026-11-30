@@ -1,8 +1,8 @@
 import json
 from collections.abc import Mapping
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -21,9 +21,10 @@ from core.app.entities.app_invoke_entities import (
     build_dify_run_context,
 )
 from core.app.layers.pause_state_persist_layer import WorkflowResumptionContext
+from extensions.ext_application_services import ApplicationServices
 from models.end_user_connection import AppConnection, EndUserConnection, SessionConnection
 from models.enums import ConversationFromSource
-from models.enums import InvokeFrom as ModelInvokeFrom
+from models.enums import InvokeFrom as ConversationInvokeFrom
 from models.model import App, AppMode, Conversation, EndUser
 from models.tools import ToolOAuthTenantClient
 from models.workflow import Workflow, WorkflowRun
@@ -244,7 +245,7 @@ def test_existing_conversation_must_belong_to_authenticated_user(
             from_source=ConversationFromSource.API,
             from_end_user_id=harness.base.context.end_user_id,
             from_account_id=None,
-            invoke_from=ModelInvokeFrom.WEB_APP,
+            invoke_from=ConversationInvokeFrom.WEB_APP,
             _inputs={},
             is_deleted=False,
         )
@@ -334,9 +335,7 @@ def test_queue_pause_and_runtime_context_preserve_the_same_selection(
             {**entity_args, "query": "hello", "conversation_id": conversation_id}
         )
         if chatflow
-        else WorkflowAppGenerateEntity.model_validate(
-            {**entity_args, "workflow_execution_id": params.workflow_run_id, "user_from": UserFrom.END_USER}
-        )
+        else WorkflowAppGenerateEntity.model_validate({**entity_args, "workflow_execution_id": params.workflow_run_id})
     )
     paused = WorkflowResumptionContext.model_validate(
         {
@@ -361,14 +360,18 @@ def test_queue_pause_and_runtime_context_preserve_the_same_selection(
 
 
 def test_entry_ignores_client_authority_fields(
-    harness: OAuthHarness, service: ConnectionExecutionService, monkeypatch: pytest.MonkeyPatch
+    harness: OAuthHarness,
+    service: ConnectionExecutionService,
+    monkeypatch: pytest.MonkeyPatch,
+    application_service_graph: ApplicationServices,
 ) -> None:
     from extensions import ext_application_services
 
     monkeypatch.setattr(
         ext_application_services,
         "application_services",
-        lambda: SimpleNamespace(
+        lambda: replace(
+            application_service_graph,
             end_user_connection_execution=service,
             connection_selections=make_selection_service(harness),
         ),
@@ -402,14 +405,18 @@ def test_entry_ignores_client_authority_fields(
 @pytest.mark.parametrize("pin", ["matching", "missing", "stale"])
 @pytest.mark.parametrize("selection", ["omitted", "empty", "unused", "unused-null"])
 def test_workspace_only_entry_checks_protocol_and_rejects_unused_selections(
-    harness: OAuthHarness, monkeypatch: pytest.MonkeyPatch, pin: str, selection: str
+    harness: OAuthHarness,
+    monkeypatch: pytest.MonkeyPatch,
+    pin: str,
+    selection: str,
+    application_service_graph: ApplicationServices,
 ) -> None:
     from extensions import ext_application_services
 
     monkeypatch.setattr(
         ext_application_services,
         "application_services",
-        lambda: SimpleNamespace(connection_selections=make_selection_service(harness)),
+        lambda: replace(application_service_graph, connection_selections=make_selection_service(harness)),
     )
     with harness.base.sessions.begin() as session:
         app = session.get(App, harness.base.context.app_id)
@@ -476,7 +483,7 @@ def test_missing_selection_never_uses_saved_defaults(
                 from_source=ConversationFromSource.API,
                 from_end_user_id=harness.base.context.end_user_id,
                 from_account_id=None,
-                invoke_from=ModelInvokeFrom.WEB_APP,
+                invoke_from=ConversationInvokeFrom.WEB_APP,
                 _inputs={},
                 is_deleted=False,
             )

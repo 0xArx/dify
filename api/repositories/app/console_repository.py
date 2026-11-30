@@ -96,7 +96,7 @@ from services.retention.log_export_command import AppLogExportTarget
 
 logger = logging.getLogger(__name__)
 
-type ConsumerAppRow = tuple[App, str, datetime | None, datetime | None, datetime | None]
+type ConsumerAppRow = tuple[App, str | None, datetime | None, datetime | None, datetime | None]
 
 _app_trace_settings_adapter = TypeAdapter(AppTraceSettings)
 
@@ -157,13 +157,7 @@ class ConsoleAppRepository(ConsoleApps, DiscoveryApps, RelatedApps):
         Only supported modes with an active Site and publication can be returned.
         """
         stmt = (
-            select(
-                App,
-                sa.NotNullable(Site.code),
-                sa.Nullable(AccountWebApp.favorited_at),
-                sa.Nullable(AccountWebApp.last_used_at),
-                sa.Nullable(AccountWebApp.removed_at),
-            )
+            select(App, Site.code, AccountWebApp.favorited_at, AccountWebApp.last_used_at, AccountWebApp.removed_at)
             .join(Site, Site.app_id == App.id)
             .join(
                 AccountWebApp,
@@ -189,6 +183,8 @@ class ConsoleAppRepository(ConsoleApps, DiscoveryApps, RelatedApps):
     @staticmethod
     def _consumer_app(identity: ConsumerIdentity, row: Row[ConsumerAppRow], view: str) -> ConsumerApp:
         app, code, favorited_at, last_used, removed_at = row
+        if not code:
+            raise ValueError("A published consumer WebApp must have a site code.")
         timestamp = last_used if view == "recent" else favorited_at if view == "favorites" else None
         continuation = base64.urlsafe_b64encode(
             json.dumps(

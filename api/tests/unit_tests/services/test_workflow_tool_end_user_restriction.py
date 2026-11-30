@@ -1,13 +1,13 @@
 import json
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import Engine, create_engine, event, select
+from sqlalchemy import Engine, Select, create_engine, event, select
 from sqlalchemy.orm import ORMExecuteState, Session, sessionmaker
 from sqlalchemy.pool import QueuePool
 
 from enums import CloudPlan, DeploymentEdition
+from extensions.ext_database import db
 from models.model import App, AppMode
 from models.tools import WorkflowToolProvider
 from models.workflow import Workflow, WorkflowType
@@ -15,7 +15,7 @@ from services.tools.workflow_tools_manage_service import WorkflowToolManageServi
 from services.workflow.tool_credentials import WorkflowToolEndUserAuthError, first_end_user_tool_node
 from services.workflow_service import WorkflowService
 from tests.helpers.unit.config_override import apply_config_overrides
-from tests.helpers.unit.model_factories import make_account, make_workflow
+from tests.helpers.unit.model_factories import make_account
 
 
 def _graph(source: str | None) -> dict[str, object]:
@@ -48,18 +48,18 @@ def _app_and_workflow(session: Session, source: str | None, *, draft: bool = Fal
         enable_api=True,
         max_active_requests=0,
     )
-    workflow = make_workflow(
-        workflow_id="draft" if draft else "published",
+    workflow = Workflow(
+        id="draft" if draft else "published",
         tenant_id="tenant",
         app_id="app",
-        workflow_type=WorkflowType.WORKFLOW,
+        type=WorkflowType.WORKFLOW,
         version=Workflow.VERSION_DRAFT if draft else "1",
         graph=json.dumps(_graph(source)),
+        _features="{}",
         created_by="user",
-        features="{}",
-        environment_variables=[],
-        conversation_variables=[],
-        rag_pipeline_variables=[],
+        _environment_variables=[],
+        _conversation_variables=[],
+        _rag_pipeline_variables=[],
     )
     session.add_all([app, workflow])
     session.commit()
@@ -78,7 +78,7 @@ def test_convert_published_workflow(
     source: str | None, sqlite_session: Session, sqlite_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _app_and_workflow(sqlite_session, source)
-    monkeypatch.setattr("services.tools.workflow_tools_manage_service.db", SimpleNamespace(engine=sqlite_engine))
+    monkeypatch.setattr(type(db), "engine", property(lambda _: sqlite_engine))
     if source == "end_user":
         with pytest.raises(WorkflowToolEndUserAuthError, match="Node node-1"):
             WorkflowToolManageService.create_workflow_tool(
@@ -150,7 +150,7 @@ def test_update_tool_cannot_pin_legacy_published_personal_credentials(
     )
     sqlite_session.add(provider)
     sqlite_session.commit()
-    monkeypatch.setattr("services.tools.workflow_tools_manage_service.db", SimpleNamespace(engine=sqlite_engine))
+    monkeypatch.setattr(type(db), "engine", property(lambda _: sqlite_engine))
     with pytest.raises(WorkflowToolEndUserAuthError, match="Node node-1"):
         WorkflowToolManageService.update_workflow_tool("user", "tenant", provider.id, "tool", "Changed", {}, "", [])
     sqlite_session.refresh(provider)
@@ -176,8 +176,7 @@ def test_tool_writes_with_single_connection_pool(
     _app_and_workflow(sqlite_session, "workspace")
     engine = create_engine(sqlite_engine.url, poolclass=QueuePool, pool_size=1, max_overflow=0, pool_timeout=0.1)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
-    monkeypatch.setattr("services.tools.workflow_tools_manage_service.db", SimpleNamespace(engine=engine))
-    monkeypatch.setattr("core.tools.tool_label_manager.db", SimpleNamespace(engine=engine))
+    monkeypatch.setattr(type(db), "engine", property(lambda _: engine))
     monkeypatch.setattr("core.db.session_factory._session_maker", factory)
     try:
         if update:
@@ -238,28 +237,33 @@ def test_publish_checks_tool_after_external_validation(
         sqlite_session.commit()
     apply_config_overrides(monkeypatch, DEPLOYMENT_EDITION=DeploymentEdition.CLOUD)
     service = WorkflowService(sessionmaker(bind=sqlite_engine))
-    locks: list[str] = []
+    tool_locks: list[type[App] | type[WorkflowToolProvider]] = []
 
     def record_lock(state: ORMExecuteState) -> None:
-        if "FOR UPDATE" in str(state.statement):
-            locks.append(str(state.statement))
+        # The draft is already locked to keep its graph in sync with Agent node bindings.
+        statement = state.statement
+        if isinstance(statement, Select) and "FOR UPDATE" in str(statement):
+            for column in statement.column_descriptions:
+                entity = column["entity"]
+                if entity is App or entity is WorkflowToolProvider:
+                    tool_locks.append(entity)
 
-    def validate_before_lock(*_args: object, **_kwargs: object) -> None:
-        assert not locks
+    def validate_before_tool_lock(*_args: object, **_kwargs: object) -> None:
+        assert not tool_locks
 
-    def billing_before_lock(*_args: object, **_kwargs: object) -> CloudPlan:
-        assert not locks
+    def plan_before_tool_lock(*_args: object, **_kwargs: object) -> CloudPlan:
+        assert not tool_locks
         return CloudPlan.PROFESSIONAL
 
     event.listen(sqlite_session, "do_orm_execute", record_lock)
     try:
         with (
-            patch.object(service, "_validate_publish_tool_credentials", side_effect=validate_before_lock) as auth,
-            patch.object(service, "_validate_workflow_credentials", side_effect=validate_before_lock) as policy,
+            patch.object(service, "_validate_publish_tool_credentials", side_effect=validate_before_tool_lock) as auth,
+            patch.object(service, "_validate_workflow_credentials", side_effect=validate_before_tool_lock) as policy,
             patch("services.workflow_service.SystemFeatureService.is_plugin_manager_enabled", return_value=True),
             patch(
-                "services.workflow_service.FeatureService.get_workspace_plan", side_effect=billing_before_lock
-            ) as billing_request,
+                "services.workflow_service.FeatureService.get_workspace_plan", side_effect=plan_before_tool_lock
+            ) as plan,
             patch("services.workflow_service.app_published_workflow_was_updated") as published,
         ):
             if existing_tool:
@@ -271,7 +275,7 @@ def test_publish_checks_tool_after_external_validation(
                 assert result.version != Workflow.VERSION_DRAFT
             auth.assert_called_once()
             policy.assert_called_once()
-            billing_request.assert_called_once()
-            assert len(locks) == 2
+            plan.assert_called_once_with(app.tenant_id)
+            assert tool_locks == [App, WorkflowToolProvider]
     finally:
         event.remove(sqlite_session, "do_orm_execute", record_lock)

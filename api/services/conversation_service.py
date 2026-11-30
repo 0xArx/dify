@@ -26,8 +26,7 @@ class ConversationService:
         session: Session,
         lock: bool = False,
     ):
-        """Read current ownership or raise; write callers may lock against history migration."""
-        statement = select(Conversation).where(
+        query = select(Conversation).where(
             Conversation.id == conversation_id, *conversation_owner_scope(app_model.id, user)
         )
         if (
@@ -36,12 +35,10 @@ class ConversationService:
             and isinstance(user, EndUser)
             and app_model.mode == AppMode.ADVANCED_CHAT
         ):
-            statement = statement.with_for_update()
-        conversation = session.scalar(statement.limit(1))
-
+            query = query.with_for_update()
+        conversation = session.scalar(query.limit(1))
         if not conversation:
             raise ConversationNotExistsError()
-
         return conversation
 
     @staticmethod
@@ -75,13 +72,8 @@ class ConversationService:
     def enqueue_delete_cleanup(*, tenant_id: str, conversation_id: str, retired_workspace_ids: tuple[str, ...]) -> None:
         """Dispatch resource collection only after the lifecycle transaction commits."""
         if retired_workspace_ids:
-            enqueue_agent_resource_collection(
-                tenant_id=tenant_id,
-                workspace_ids=retired_workspace_ids,
-            )
+            enqueue_agent_resource_collection(tenant_id=tenant_id, workspace_ids=retired_workspace_ids)
         try:
             delete_conversation_related_data.delay(conversation_id)
         except Exception:
-            # The soft-deleted row is a durable cleanup marker picked up by the
-            # periodic sweeper, so a broker outage must not resurrect or expose it.
             logger.exception("Failed to enqueue cleanup for conversation %s", conversation_id)

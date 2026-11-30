@@ -3,26 +3,21 @@ import type { ConnectionsState } from '@/app/components/share/connections/use-co
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { page, userEvent } from 'vite-plus/test/browser'
 import { render } from 'vitest-browser-react'
+import { InstalledAppConnectionsProvider } from '@/app/components/explore/installed-app/connections/provider'
+import { seedAccountProfileQuery } from '@/test/console/account-profile'
+import { TEST_APP_ID } from '@/test/console/ids'
+import { apiError, hold, installFakeApi } from '@/test/fake-api'
 import { createChatConfigFixture } from '@/test/fixtures/chat'
+import { createTestNavigation } from '@/test/next-navigation'
+import { createTestQueryClient } from '@/test/query-client'
+import { guardUnexpectedFetch } from '@/test/unexpected-fetch'
 import ChatWrapper from '../chat-wrapper'
 import { ChatWithHistoryContext } from '../context'
-import { createChatConnections, withChatConnections } from './connection-fixture'
-
-const { ssePost, unexpectedFetch } = vi.hoisted(() => ({
-  ssePost: vi.fn(),
-  unexpectedFetch: vi.fn<typeof fetch>(() => Promise.reject(new Error('Unexpected request'))),
-}))
-
-vi.mock('@/next/navigation', () => ({
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
-  usePathname: () => '/chat/test-token',
-  useSearchParams: () => new URLSearchParams(),
-  useParams: () => ({ token: 'test-token' }),
-}))
-vi.mock('@/service/base', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/service/base')>()),
-  ssePost,
-}))
+import {
+  createChatAccountEntry,
+  createChatConnections,
+  withChatConnections,
+} from './connection-fixture'
 
 const createHistoryContext = (): ChatWithHistoryContextValue => ({
   appData: {
@@ -71,16 +66,144 @@ const createHistoryContext = (): ChatWithHistoryContextValue => ({
   appId: 'test-app',
 })
 
-beforeEach(() => {
-  vi.stubGlobal('fetch', unexpectedFetch)
+it('preserves the chat description when the account introduction is disabled', async () => {
+  onTestFinished(guardUnexpectedFetch())
+  const { NavigationProvider } = createTestNavigation({
+    url: '/chat/test-token',
+    params: { token: 'test-token' },
+  })
+  const title = 'Research assistant'
+  const description = 'Find sources for your research.'
+  const context: ChatWithHistoryContextValue = {
+    ...createHistoryContext(),
+    appData: {
+      app_id: 'test-app',
+      mode: 'advanced-chat',
+      custom_config: null,
+      site: { title, description },
+    },
+    currentConversationId: '',
+    currentConversationItem: undefined,
+  }
+  const client = createTestQueryClient()
+  const tree = (accountLoginEnabled: boolean) => (
+    <QueryClientProvider client={client}>
+      <NavigationProvider>
+        {withChatConnections({
+          entry: createChatAccountEntry(accountLoginEnabled),
+          children: (
+            // oxlint-disable-next-line eslint-react/no-context-provider -- use-context-selector exposes its own Provider contract.
+            <ChatWithHistoryContext.Provider value={context}>
+              <ChatWrapper />
+            </ChatWithHistoryContext.Provider>
+          ),
+        })}
+      </NavigationProvider>
+    </QueryClientProvider>
+  )
+  const screen = await render(tree(false))
+  const appHeading = screen.getByRole('heading', { name: title })
+  const appDescription = screen.getByText(description)
+  await expect.element(appDescription).toBeVisible()
+  await expect.element(appHeading).not.toBeInTheDocument()
+
+  await screen.rerender(tree(true))
+  await expect.element(appHeading).toBeVisible()
+  await expect.element(appDescription).toBeVisible()
 })
 
-afterEach(() => {
-  vi.unstubAllGlobals()
-  expect(unexpectedFetch).not.toHaveBeenCalled()
+it('lets an installed Chatflow retry loading its settings without opening connection setup', async () => {
+  const fake = installFakeApi({
+    console: {
+      installedApps: {
+        byInstalledAppId: {
+          parameters: {
+            get: () => ({
+              annotation_reply: {},
+              connection_requirements: [],
+              connection_revision: null,
+              file_upload: {},
+              more_like_this: {},
+              requires_end_user_connections: false,
+              retriever_resource: {},
+              sensitive_word_avoidance: {},
+              speech_to_text: {},
+              suggested_questions: [],
+              suggested_questions_after_answer: {},
+              system_parameters: {
+                audio_file_size_limit: 10,
+                file_size_limit: 10,
+                image_file_size_limit: 10,
+                video_file_size_limit: 10,
+                workflow_file_upload_limit: 10,
+              },
+              text_to_speech: {},
+              user_input_form: [],
+            }),
+          },
+        },
+      },
+    },
+  })
+  onTestFinished(fake)
+  const request = hold(fake.console.installedApps.byInstalledAppId.parameters.get)
+  const { NavigationProvider } = createTestNavigation({
+    url: `/explore/installed/${TEST_APP_ID}`,
+    params: { appId: TEST_APP_ID },
+  })
+  const description = 'Find sources for your research.'
+  const context: ChatWithHistoryContextValue = {
+    ...createHistoryContext(),
+    appData: {
+      app_id: TEST_APP_ID,
+      mode: 'advanced-chat',
+      custom_config: null,
+      site: { title: 'Installed research assistant', description },
+    },
+    currentConversationId: '',
+    currentConversationItem: undefined,
+    isInstalledApp: true,
+    appId: TEST_APP_ID,
+  }
+  const client = createTestQueryClient()
+  seedAccountProfileQuery(client)
+  const screen = await render(
+    <QueryClientProvider client={client}>
+      <NavigationProvider>
+        <InstalledAppConnectionsProvider installedAppId={TEST_APP_ID}>
+          {/* oxlint-disable-next-line eslint-react/no-context-provider -- use-context-selector exposes its own Provider contract. */}
+          <ChatWithHistoryContext.Provider value={context}>
+            <ChatWrapper />
+          </ChatWithHistoryContext.Provider>
+        </InstalledAppConnectionsProvider>
+      </NavigationProvider>
+    </QueryClientProvider>,
+  )
+  await request.arrived
+  const title = screen.getByRole('heading', { name: 'share.connections.setup.title' })
+  const loading = screen.getByRole('progressbar', { name: 'common.loading' })
+  await expect.element(loading).toBeVisible()
+  await expect.element(title).not.toBeInTheDocument()
+
+  request.reject(apiError({ status: 500, message: 'Settings unavailable' }))
+  await expect.element(screen.getByRole('alert')).toHaveTextContent('common.api.actionFailed')
+  await expect.element(title).not.toBeInTheDocument()
+  await screen.getByRole('button', { name: 'common.operation.retry' }).click()
+
+  await expect.element(screen.getByPlaceholder(/common.chat.inputPlaceholder/)).toBeEnabled()
+  await expect.element(screen.getByText(description)).toBeVisible()
+  await expect
+    .element(screen.getByRole('heading', { name: 'Installed research assistant' }))
+    .not.toBeInTheDocument()
+  await expect.element(title).not.toBeInTheDocument()
 })
 
 it('opens connection configuration from the disabled composer and restores normal input after connections become ready', async () => {
+  onTestFinished(guardUnexpectedFetch())
+  const { NavigationProvider } = createTestNavigation({
+    url: '/chat/test-token',
+    params: { token: 'test-token' },
+  })
   // Chromium proves pointer hit testing over the native disabled textarea and
   // dialog keyboard activation / focus restoration through the real portal.
   const ready = createChatConnections()
@@ -104,7 +227,9 @@ it('opens connection configuration from the disabled composer and restores norma
           // oxlint-disable-next-line eslint-react/no-context-provider -- use-context-selector exposes its own Provider contract.
           <ChatWithHistoryContext.Provider value={context}>
             <div className="h-150 w-200">
-              <ChatWrapper />
+              <NavigationProvider>
+                <ChatWrapper />
+              </NavigationProvider>
             </div>
           </ChatWithHistoryContext.Provider>
         ),
@@ -130,7 +255,6 @@ it('opens connection configuration from the disabled composer and restores norma
   })
   const dialog = page.getByRole('dialog', { name: 'share.connections.configure.title' })
   await expect.element(dialog).toBeVisible()
-  expect(ssePost).not.toHaveBeenCalled()
 
   await userEvent.keyboard('{Escape}')
   await expect.element(dialog).not.toBeInTheDocument()
@@ -148,5 +272,4 @@ it('opens connection configuration from the disabled composer and restores norma
   await input.fill('Find repository examples')
   await expect.element(input).toHaveValue('Find repository examples')
   await expect.element(dialog).not.toBeInTheDocument()
-  expect(ssePost).not.toHaveBeenCalled()
 })

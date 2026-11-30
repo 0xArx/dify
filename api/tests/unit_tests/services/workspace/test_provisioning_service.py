@@ -390,15 +390,10 @@ def _service(
     owners: WorkspaceOwnerQuery,
     provisioning: WorkspaceProvisioningStore,
     effects: WorkspaceProvisioningEffects | None = None,
-    policies: WorkspaceCreationPolicy | None = None,
 ) -> WorkspaceProvisioningService:
     """Use the supplied effects, or prepare autospecced effects when omitted or None."""
-    if policies is None:
-        policy = create_autospec(WorkspaceCreationPolicy, instance=True)
-        policy.has_workspace_capacity.return_value = True
-        policy.is_workspace_creation_allowed.return_value = True
-    else:
-        policy = policies
+    policy = create_autospec(WorkspaceCreationPolicy, instance=True)
+    policy.has_workspace_capacity.return_value = True
     if effects is None:
         prepared = create_autospec(WorkspaceProvisioningEffects, instance=True)
         prepared.prepare.return_value = WorkspaceCreation("w", "Test", "key", 0, {})
@@ -417,13 +412,6 @@ def test_activation_starts_at_workspace_commit_and_retries_reuse_membership(
     gateway: tuple[WorkspaceProvisioningService, Signal], sqlite_session_factory: sessionmaker[Session]
 ) -> None:
     service, signal = gateway
-    policy = create_autospec(WorkspaceCreationPolicy, instance=True)
-    service = _service(
-        owners=SQLAlchemyAccountRepository(sqlite_session_factory),
-        provisioning=WorkspaceRepository(sqlite_session_factory),
-        effects=WorkspaceProvisioningEffectsGateway(),
-        policies=policy,
-    )
     with sqlite_session_factory.begin() as session:
         account = Account(name="End User", email="consumer@example.com", status=AccountStatus.UNINITIALIZED)
         account.created_at = datetime(2020, 1, 1)
@@ -442,7 +430,9 @@ def test_activation_starts_at_workspace_commit_and_retries_reuse_membership(
 
     signal.connect(observe)
     result = service.activate(account_id, name="First workspace")
-    policy.is_workspace_creation_allowed.return_value = False
+    creation_allowed = service._policies.is_workspace_creation_allowed
+    assert isinstance(creation_allowed, Mock)
+    creation_allowed.return_value = False
     repeated = service.activate(account_id, name="Ignored retry name")
 
     assert result == repeated
@@ -549,18 +539,13 @@ def test_activation_policy_failure_rolls_back_without_starting_builder_lifecycle
     gateway: tuple[WorkspaceProvisioningService, Signal], sqlite_session_factory: sessionmaker[Session]
 ) -> None:
     service, _ = gateway
-    policy = create_autospec(WorkspaceCreationPolicy, instance=True)
-    service = _service(
-        owners=SQLAlchemyAccountRepository(sqlite_session_factory),
-        provisioning=WorkspaceRepository(sqlite_session_factory),
-        effects=WorkspaceProvisioningEffectsGateway(),
-        policies=policy,
-    )
     with sqlite_session_factory.begin() as session:
         account = Account(name="User", email="user@example.com")
         session.add(account)
         account_id = account.id
-    policy.is_workspace_creation_allowed.return_value = False
+    creation_allowed = service._policies.is_workspace_creation_allowed
+    assert isinstance(creation_allowed, Mock)
+    creation_allowed.return_value = False
 
     with pytest.raises(WorkSpaceNotAllowedCreateError):
         service.activate(account_id, name="Blocked")

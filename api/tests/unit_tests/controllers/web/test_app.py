@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from importlib import import_module
-from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import jwt
 import pytest
@@ -46,7 +46,6 @@ from services.app_definition_query_service import (
     AppDefinitionNotPublishedError,
     AppDefinitionQueryService,
     AppDefinitionUnavailableError,
-    WebAppParametersDict,
 )
 from services.end_user_connection_revision_adapters import PluginConnectionRevisions
 from services.webapp_access_query_service import (
@@ -54,7 +53,6 @@ from services.webapp_access_query_service import (
     WebAppAccessReferenceRequiredError,
     WebAppAccessUnavailableError,
 )
-from services.workflow.tool_credentials import get_tool_connection_requirements
 from tests.helpers.end_user_oauth import OAuthHarness, make_oauth_harness
 from tests.helpers.unit.config_override import config_overrides_context
 
@@ -116,28 +114,13 @@ class TestAppParameterApi:
         )
         calls: list[tuple[str, str]] = []
 
-        def get_web_parameters(app_id: str, tenant_id: str) -> WebAppParametersDict:
+        def get_web_parameters(app_id: str, tenant_id: str) -> dict[str, object]:
             calls.append((app_id, tenant_id))
-            parameters = get_parameters_from_feature_dict(
-                features_dict={"opening_statement": "Hello"}, user_input_form=[]
-            )
             return {
-                "opening_statement": parameters["opening_statement"],
-                "suggested_questions": parameters["suggested_questions"],
-                "suggested_questions_after_answer": parameters["suggested_questions_after_answer"],
-                "speech_to_text": parameters["speech_to_text"],
-                "text_to_speech": parameters["text_to_speech"],
-                "retriever_resource": parameters["retriever_resource"],
-                "show_thoughts": parameters["show_thoughts"],
-                "annotation_reply": parameters["annotation_reply"],
-                "more_like_this": parameters["more_like_this"],
-                "user_input_form": parameters["user_input_form"],
-                "sensitive_word_avoidance": parameters["sensitive_word_avoidance"],
-                "file_upload": parameters["file_upload"],
-                "system_parameters": parameters["system_parameters"],
+                **get_parameters_from_feature_dict(features_dict={"opening_statement": "Hello"}, user_input_form=[]),
                 "connection_revision": None,
                 "requires_end_user_connections": False,
-                "connection_requirements": (),
+                "connection_requirements": [],
             }
 
         monkeypatch.setattr(
@@ -640,13 +623,19 @@ def asset_harness(sqlite_session_factory: sessionmaker[Session], monkeypatch: py
 
 
 @pytest.fixture
-def asset_reader() -> MagicMock:
-    return MagicMock(return_value=b"\x89PNG\r\n\x1a\n\x00\xff")
+def asset_reader() -> Iterator[MagicMock]:
+    from core.plugin.plugin_service import PluginService
+
+    with patch.object(PluginService, "extract_asset", return_value=b"\x89PNG\r\n\x1a\n\x00\xff") as read:
+        yield read
 
 
 @pytest.fixture
 def asset_client(
-    asset_harness: OAuthHarness, asset_reader: MagicMock, monkeypatch: pytest.MonkeyPatch
+    asset_harness: OAuthHarness,
+    asset_reader: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    application_service_graph: ApplicationServices,
 ) -> Iterator[FlaskClient]:
     def identity() -> tuple[App, EndUser]:
         with asset_harness.base.sessions() as session:
@@ -657,7 +646,6 @@ def asset_client(
             return app, user
 
     definitions = AppDefinitionQueryService(
-        get_connection_requirements=get_tool_connection_requirements,
         definitions=AppDefinitionQueryRepository(session_factory=asset_harness.base.sessions),
         plugin_verified=lambda *_args: False,
         plugin_readme=lambda *_args: "",
@@ -668,8 +656,8 @@ def asset_client(
         ),
     )
     monkeypatch.setattr(wraps, "decode_jwt_token", identity)
-    monkeypatch.setattr(app_controller, "application_services", lambda: SimpleNamespace(app_definitions=definitions))
     app = Flask(__name__)
+    app.extensions["application_services"] = replace(application_service_graph, app_definitions=definitions)
     app.config["TESTING"] = True
     app.register_blueprint(bp)
     with app.test_client() as asset_client:

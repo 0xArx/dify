@@ -49,7 +49,6 @@ from services.message_suggested_questions_service import (
     MessageSuggestedQuestionsService,
 )
 from services.resource_access_token_service import ResourceAccessTokenService
-from services.workflow.tool_credentials import get_tool_connection_requirements
 from tests.helpers.unit.model_factories import make_app, make_conversation, make_end_user, make_message
 from tests.helpers.unit.services.tracing_ports import untraced_scopes
 
@@ -200,14 +199,13 @@ def harness(
         app_definitions=AppDefinitionQueryService(
             definitions=AppDefinitionQueryRepository(session_factory=admission_factory),
             builtin_icon_url_prefix="",
-            plugin_verified=lambda *_args: False,
-            plugin_readme=PluginService.fetch_plugin_readme,
-            plugin_asset=PluginService.extract_asset,
-            get_connection_requirements=get_tool_connection_requirements,
             connection_revisions=PluginConnectionRevisions(
                 providers=PluginApiKeyCredentialGateway(auth=PluginCredentialAuthClient()),
                 snapshots=EndUserConnectionRepository(session_factory=admission_factory),
             ),
+            plugin_verified=PluginService.is_plugin_verified,
+            plugin_readme=PluginService.fetch_plugin_readme,
+            plugin_asset=PluginService.extract_asset,
         ),
         message_suggested_questions=service,
         app_scoped_end_users=_EndUsers(
@@ -578,10 +576,11 @@ def test_default_admission_keeps_legacy_app_attached(harness: _Harness) -> None:
     harness.app.add_url_rule("/legacy", view_func=view)
     with harness.app.test_request_context("/legacy?user=alice", headers={"Authorization": "Bearer test-token"}):
         assert harness.app.dispatch_request() == "legacy"
+        # The app stays attached to the request session, but admission no longer leaves that
+        # session holding a pooled connection for the handler.
         assert not db.session().in_transaction()
-        assert len(harness.admissions) == 1
-        assert not harness.admissions[0].in_transaction()
-        assert not harness.admissions[0].identity_map
+        assert harness.admissions
+        assert all(not admission.in_transaction() and not admission.identity_map for admission in harness.admissions)
 
 
 def test_request_identity_remains_installed_after_generation(harness: _Harness) -> None:

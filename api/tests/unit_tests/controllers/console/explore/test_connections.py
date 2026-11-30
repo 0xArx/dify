@@ -1,8 +1,7 @@
 """Installed App Connection transport uses the Web App field vocabulary and Console admission."""
 
+from dataclasses import dataclass, replace
 from datetime import datetime
-from types import SimpleNamespace
-from typing import Protocol
 from unittest.mock import MagicMock, create_autospec
 from uuid import uuid4
 
@@ -10,6 +9,7 @@ import pytest
 from flask.testing import FlaskClient
 
 import controllers.console.explore.connections as module
+from extensions.ext_application_services import ApplicationServices
 from services.end_user_connections.contracts import ConnectionPage, ConnectionSummary
 from services.end_user_connections.errors import ConnectionRevisionChangedError
 from services.end_user_connections.preflight import ConnectionPreflightStatus, ConnectionPreflightView
@@ -20,21 +20,24 @@ from tests.unit_tests.controllers.console.explore.test_installed_app_admission i
 __all__ = ["harness"]
 
 
-class _Transport(Protocol):
+@dataclass(frozen=True)
+class _Transport:
     harness: _Harness
     service: MagicMock
-    client: FlaskClient
-    url: str
     summary: ConnectionSummary
     revision: str
+    client: FlaskClient
+    url: str
 
 
 @pytest.fixture
-def transport(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> _Transport:
+def transport(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch, application_service_graph: ApplicationServices
+) -> _Transport:
     connections = create_autospec(InstalledAppConnectionService, instance=True, spec_set=True)
-    monkeypatch.setattr(
-        module, "application_services", lambda: SimpleNamespace(installed_apps=SimpleNamespace(connections=connections))
-    )
+    installed_apps = replace(application_service_graph.installed_apps, connections=connections)
+    services = replace(application_service_graph, installed_apps=installed_apps)
+    monkeypatch.setattr(module, "application_services", lambda: services)
     prefix = "/installed-apps/<uuid:installed_app_id>/connections"
     for resource, suffix in (
         (module.InstalledConnectionsApi, ""),
@@ -70,7 +73,7 @@ def transport(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> _Transport:
             ),
         ),
     )
-    return SimpleNamespace(
+    return _Transport(
         harness=harness,
         service=connections,
         summary=summary,
@@ -96,7 +99,9 @@ def test_list_serializes_webapp_fields_and_admitted_member_scope(transport: _Tra
         "created_at",
         "updated_at",
         "last_active_at",
+        "manual_revocation_required_on_expiry",
     }
+    assert result["data"][0]["manual_revocation_required_on_expiry"] is False
     assert isinstance(result["data"][0]["created_at"], int)
     assert result["data"][0]["last_active_at"] is None
     args, kwargs = transport.service.list_connections.call_args

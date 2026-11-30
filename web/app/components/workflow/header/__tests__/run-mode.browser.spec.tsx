@@ -3,6 +3,7 @@ import type { TestRunOptions } from '../test-run-menu'
 import { createContext, use } from 'react'
 import { page, userEvent } from 'vite-plus/test/browser'
 import { render } from 'vitest-browser-react'
+import { guardUnexpectedFetch } from '@/test/unexpected-fetch'
 import {
   createStoresFromOptions,
   createWorkflowWrapper,
@@ -12,27 +13,35 @@ import { WorkflowRunningStatus } from '../../types'
 import RunMode from '../run-mode'
 import { TriggerType } from '../test-run-menu'
 
-const { discovery, start, schedule, runAll, stop, unexpectedFetch } = vi.hoisted(() => ({
+const { discovery, start, schedule, runAll, stop } = vi.hoisted(() => ({
   discovery: vi.fn(),
   start: vi.fn(),
   schedule: vi.fn(),
   runAll: vi.fn(),
   stop: vi.fn(),
-  unexpectedFetch: vi.fn<typeof fetch>(() => new Promise(() => {})),
 }))
+
+const downstreamWarning = {
+  id: 'downstream-node',
+  title: 'Send report',
+  errorMessages: ['Select an email connection'],
+}
 
 const ValidationContext = createContext({
   hasValidationErrors: true,
-  warningNodes: [{ id: 'downstream-node' }],
+  warningNodes: [downstreamWarning],
 })
 
 // Graph validation and trigger discovery own separate suites; the menu and keyboard integration stay real.
+// boundary: injects graph validation results while leaving the run menu and keyboard handling real.
 vi.mock('../../hooks/use-checklist', () => ({
   useWorkflowRunValidation: () => use(ValidationContext),
 }))
+// boundary: injects trigger discovery results without starting discovery from the run menu.
 vi.mock('../../hooks/use-dynamic-test-run-options', () => ({
   useDynamicTestRunOptions: discovery,
 }))
+// boundary: keeps run mode selection independent of analytics.
 vi.mock('@/app/components/base/amplitude', () => ({ trackEvent: vi.fn() }))
 
 const userInput = {
@@ -60,7 +69,7 @@ async function setup(initialStoreState: WorkflowProviderOptions['initialStoreSta
     <ValidationContext
       value={{
         hasValidationErrors,
-        warningNodes: hasValidationErrors ? [{ id: 'downstream-node' }] : [],
+        warningNodes: hasValidationErrors ? [downstreamWarning] : [],
       }}
     >
       <Wrapper>
@@ -74,19 +83,18 @@ async function setup(initialStoreState: WorkflowProviderOptions['initialStoreSta
 
 beforeEach(() => {
   discovery.mockReturnValue({ userInput, triggers: [] } satisfies TestRunOptions)
-  vi.stubGlobal('fetch', unexpectedFetch)
+  onTestFinished(guardUnexpectedFetch())
 })
 
-afterEach(() => {
-  vi.unstubAllGlobals()
-  expect(unexpectedFetch).not.toHaveBeenCalled()
-})
-
-it('blocks downstream validation errors by button and shortcut, then runs once they are resolved', async () => {
+it('explains why keyboard activation and the shortcut are blocked until checklist errors are resolved', async () => {
   const screen = await setup()
   const run = screen.getByRole('button', { name: /workflow.common.run/ })
-  await expect.element(run).toBeDisabled()
-  // Native disabled controls cannot be clicked by browser locators; keyboard activation must also stay blocked.
+  await expect.element(run).toHaveAttribute('aria-disabled', 'true')
+  await userEvent.keyboard('{Tab}')
+  await expect.element(run).toHaveFocus()
+  await expect.element(page.getByRole('tooltip')).toMatchTextContent(/Select an email connection/)
+  await expect.element(run).toHaveAccessibleDescription('Send report Select an email connection')
+  await userEvent.keyboard('{Enter}')
   await userEvent.keyboard('{Alt>}r{/Alt}')
   expect(start).not.toHaveBeenCalled()
   await expect.element(page.getByRole('menu')).not.toBeInTheDocument()
@@ -120,7 +128,9 @@ it('keeps trigger and run-all actions inaccessible until downstream validation p
     },
   } satisfies TestRunOptions)
   const screen = await setup()
-  await expect.element(screen.getByRole('button', { name: /workflow.common.run/ })).toBeDisabled()
+  await expect
+    .element(screen.getByRole('button', { name: /workflow.common.run/ }))
+    .toHaveAttribute('aria-disabled', 'true')
   await userEvent.keyboard('{Alt>}r{/Alt}')
   await expect.element(page.getByRole('menu')).not.toBeInTheDocument()
   expect(schedule).not.toHaveBeenCalled()

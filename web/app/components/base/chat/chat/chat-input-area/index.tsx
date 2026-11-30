@@ -71,7 +71,7 @@ const ChatInputArea = ({
   inputLabel,
   showFeatureBar,
   showFileUpload,
-  featureBarReadonly = readonly,
+  featureBarReadonly,
   featureBarDisabled,
   onFeatureBarClick,
   visionConfig = { enabled: false },
@@ -108,6 +108,7 @@ const ChatInputArea = ({
   } = useTextAreaHeight()
   const [query, setQuery] = useState('')
   const canSend = !disabled && !readonly && !!query.trim()
+  const isFeatureBarReadonly = featureBarReadonly ?? readonly
   const [showVoiceInput, setShowVoiceInput] = useState(false)
   if ((disabled || readonly) && showVoiceInput) setShowVoiceInput(false)
   const filesStore = useFileStore()
@@ -392,9 +393,9 @@ const ChatInputArea = ({
           </div>
         )}
         {isMultipleLine && <div className="px-2.25">{operation}</div>}
-        {disabled && Boolean(disabledInputAction) && (
+        {disabled && disabledInputAction ? (
           <div className="pointer-events-auto absolute inset-0">{disabledInputAction}</div>
-        )}
+        ) : null}
       </div>
       {shouldShowFooterNotice && (
         <div className="m-1 mt-0 -translate-y-2 rounded-b-[10px] border-s border-e border-b border-components-panel-border-subtle bg-util-colors-indigo-indigo-50 px-2.5 py-2 pt-4">
@@ -425,9 +426,11 @@ const ChatInputArea = ({
         <div className="pointer-events-auto">
           <FeatureBar
             showFileUpload={showFileUpload}
-            disabled={disabled || featureBarDisabled}
-            onFeatureBarClick={disabled || featureBarReadonly ? noop : onFeatureBarClick}
-            hideEditEntrance={featureBarReadonly}
+            disabled={featureBarDisabled}
+            onFeatureBarClick={
+              featureBarDisabled || isFeatureBarReadonly ? noop : onFeatureBarClick
+            }
+            hideEditEntrance={isFeatureBarReadonly}
           />
         </div>
       )}

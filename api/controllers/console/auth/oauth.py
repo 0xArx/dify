@@ -239,7 +239,7 @@ class OAuthLogin(Resource):
         if language := _validated_language(req_data.language):
             context["language"] = language
         state = encode_account_oauth_state(
-            AccountOAuthState(mode=req_data.mode.value, provider=provider, nonce=nonce, context=context)
+            AccountOAuthState(mode=req_data.mode, provider=provider, nonce=nonce, context=context)
         )
         try:
             auth_url = application_services().accounts.oauth.start_authorization(

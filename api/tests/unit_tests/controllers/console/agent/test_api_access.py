@@ -629,13 +629,14 @@ def test_create_agent_log_export_dispatches_utc_filters_and_prepares_the_csv(
     assert rows[account_message_id]["end_user_id"] == ""
     save_from_path.assert_called_once()
     status = harness.client.get(f"{base}/{task_id}", headers=harness.headers)
+    progress = {"stage": "uploading", "rows_written": 2}
     assert (status.status_code, status.json) == (
         HTTPStatus.OK,
         {
             "task_id": task_id,
             "status": "ready",
             "estimated_rows": 5,
-            "progress": {"stage": "uploading", "rows_written": 2},
+            "progress": progress,
         },
     )
     assert status.headers["Cache-Control"] == "no-store"
@@ -643,7 +644,7 @@ def test_create_agent_log_export_dispatches_utc_filters_and_prepares_the_csv(
     assert latest.status_code == HTTPStatus.OK
     assert latest.get_json()["task"]["identity_labels"] == labels
     assert latest.get_json()["task"]["estimated_rows"] == 5
-    assert latest.get_json()["task"]["progress"] == status.json["progress"]
+    assert latest.get_json()["task"]["progress"] == progress
 
 
 def test_agent_log_export_status_scopes_tasks_and_restores_the_callers_latest_filters(harness: Harness) -> None:

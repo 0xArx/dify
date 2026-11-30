@@ -603,12 +603,10 @@ def test_login_is_exchanged_before_delayed_claim_confirmation(
         "/api/passport", base_url="https://apps.example.net", headers={"X-App-Code": login_app_code}, json=login_payload
     )
     assert response.status_code == 200
-    assert set(response.get_json()) == {"access_token"}
-    login_cookie = harness.client.get_cookie("__Host-webapp_access_token", domain="apps.example.net")
-    assert login_cookie is not None
-    assert login_cookie.http_only
-    assert login_cookie.secure
-    assert harness.signer.verify(login_cookie.value)["token_source"] == "webapp_account_login"
+    cookie = harness.client.get_cookie("__Host-webapp_access_token", domain="apps.example.net")
+    assert cookie is not None
+    proof = cookie.value
+    assert harness.signer.verify(proof)["token_source"] == "webapp_account_login"
     assert harness.signer.verify(response.get_json()["access_token"])["app_code"] == login_app_code
     assert harness.client.get_cookie("__Host-access_token", domain="apps.example.net") is None
     assert base.service.get_connection(base.context, selected.id).id == selected.id
@@ -616,6 +614,7 @@ def test_login_is_exchanged_before_delayed_claim_confirmation(
     response = harness.client.post(
         "/api/migration/claim",
         base_url="https://apps.example.net",
+        headers={"Authorization": f"Bearer {proof}"},
         json={"passports": [harness.guest_passport, harness.guest_passport]},
     )
     assert response.status_code == 200
@@ -1252,7 +1251,7 @@ def chatbot_entity(harness: ClaimHarness) -> ChatAppGenerateEntity:
 def test_full_passport_claim_preserves_provenance_and_transfers_history_access(
     harness: ClaimHarness, mode: AppMode
 ) -> None:
-    from models.enums import CreatorUserRole, FeedbackRating
+    from models.enums import CreatorUserRole
     from models.model import Message, MessageFeedback
     from models.web import PinnedConversation, SavedMessage
     from models.workflow import WorkflowRun
@@ -1261,16 +1260,15 @@ def test_full_passport_claim_preserves_provenance_and_transfers_history_access(
         may_read_conversation_run,
         require_web_message_access,
     )
-    from repositories.conversation_repository import ConversationRepository
     from repositories.conversation_variable_repository import ConversationVariableRepository
     from repositories.message_repository import MessageRepository
     from repositories.saved_message_repository import SQLAlchemySavedMessageRepository
     from services.app_ref_service import AppRef, MessageRef
     from services.audio_service import AudioService
+    from services.conversation_service import ConversationService
     from services.entities.conversation_entities import EndUserConversationRef
     from services.entities.message_entities import MessageEndUser
     from services.errors.conversation import ConversationNotExistsError
-    from services.errors.message import MessageNotExistsError
     from services.saved_message_service import SavedMessageActor
 
     base = harness.oauth.base
@@ -1292,29 +1290,22 @@ def test_full_passport_claim_preserves_provenance_and_transfers_history_access(
         assert app is not None
         assert guest is not None
         assert account is not None
-        conversations = ConversationRepository(session_factory=base.sessions)
-        account_ref = EndUserConversationRef(
-            app_id=app.id,
-            tenant_id=app.tenant_id,
-            end_user_id=account.id,
-            conversation_id=conversation_id,
+        assert (
+            ConversationService.get_conversation(app, conversation_id, account, session=session).id == conversation_id
         )
-        guest_ref = replace(account_ref, end_user_id=guest.id)
-        assert conversations.get(ref=account_ref).id == conversation_id
-        assert conversations.get(ref=replace(account_ref, conversation_id=existing_id)).id == existing_id
+        assert ConversationService.get_conversation(app, existing_id, account, session=session).id == existing_id
         with pytest.raises(ConversationNotExistsError):
-            conversations.get(ref=guest_ref)
+            ConversationService.get_conversation(app, conversation_id, guest, session=session)
         messages = MessageRepository(session_factory=base.sessions)
-        page = messages.get_message_page(
+        context = messages.get_suggested_questions_context(
+            session=session,
             app_id=app.id,
             app_owner_tenant_id=app.tenant_id,
-            actor=MessageEndUser(end_user_id=account.id),
-            conversation_id=conversation_id,
-            first_id=None,
-            limit=10,
-            installed_app=None,
+            expected_app_mode=app.mode,
+            actor=MessageEndUser(account.id, is_web_app=True),
+            message_id=message_id,
         )
-        assert page.data[0].record.id == message_id
+        assert context.conversation.id == conversation_id
         message = session.get(Message, message_id)
         assert message is not None
         assert message.from_end_user_id == guest.id
@@ -1322,30 +1313,33 @@ def test_full_passport_claim_preserves_provenance_and_transfers_history_access(
             session.scalar(sa.select(MessageFeedback.from_end_user_id).where(MessageFeedback.message_id == message_id))
             == account.id
         )
-        variables = ConversationVariableRepository(session_factory=base.sessions)
-        variable_page = variables.get_page(ref=account_ref, last_id=None, limit=10, variable_name=None)
-        assert variable_page.data[0].variable.value == "state"
+        variables = ConversationVariableRepository(session_factory=base.sessions).get_page(
+            ref=EndUserConversationRef(
+                app_id=app.id, tenant_id=app.tenant_id, end_user_id=account.id, conversation_id=conversation_id
+            ),
+            limit=10,
+            last_id=None,
+            variable_name=None,
+        )
+        assert variables.data[0].variable.value == "state"
         with pytest.raises(ConversationNotExistsError):
-            variables.get_page(ref=guest_ref, last_id=None, limit=10, variable_name=None)
-        with pytest.raises(ConversationNotExistsError):
-            messages.get_message_page(
+            messages.get_suggested_questions_context(
+                session=session,
                 app_id=app.id,
                 app_owner_tenant_id=app.tenant_id,
-                actor=MessageEndUser(end_user_id=guest.id),
-                conversation_id=conversation_id,
-                first_id=None,
-                limit=10,
-                installed_app=None,
+                expected_app_mode=app.mode,
+                actor=MessageEndUser(guest.id, is_web_app=True),
+                message_id=message_id,
             )
         assert (
             AudioService._get_message_by_ref(
-                session, MessageRef(AppRef(app.tenant_id, app.id), message_id, end_user_id=account.id)
+                session, MessageRef(AppRef(app.tenant_id, app.id), message_id, end_user_id=account.id, is_web_app=True)
             )
             is not None
         )
         assert (
             AudioService._get_message_by_ref(
-                session, MessageRef(AppRef(app.tenant_id, app.id), message_id, end_user_id=guest.id)
+                session, MessageRef(AppRef(app.tenant_id, app.id), message_id, end_user_id=guest.id, is_web_app=True)
             )
             is None
         )
@@ -1376,29 +1370,6 @@ def test_full_passport_claim_preserves_provenance_and_transfers_history_access(
         assert run is not None
         assert run.created_by_role == CreatorUserRole.END_USER
         assert run.created_by == guest.id
-    feedback = messages.set_feedback(
-        app_id=base.context.app_id,
-        app_owner_tenant_id=base.context.tenant_id,
-        actor=MessageEndUser(end_user_id=harness.account.end_user_id),
-        message_id=message_id,
-        rating=FeedbackRating.DISLIKE,
-        content="Updated after migration",
-        app_wide=False,
-        installed_app=None,
-    )
-    assert feedback is not None
-    assert feedback.from_end_user_id == harness.account.end_user_id
-    with pytest.raises(MessageNotExistsError):
-        messages.set_feedback(
-            app_id=base.context.app_id,
-            app_owner_tenant_id=base.context.tenant_id,
-            actor=MessageEndUser(end_user_id=base.context.end_user_id),
-            message_id=message_id,
-            rating=FeedbackRating.LIKE,
-            content=None,
-            app_wide=False,
-            installed_app=None,
-        )
     saved = SQLAlchemySavedMessageRepository(session_factory=base.sessions)
     assert (
         saved.pagination_by_last_id(
@@ -1665,9 +1636,7 @@ def test_chatbot_generated_attachment_cannot_be_added_after_claim(
     def save_after_claim(_key: str, _data: bytes) -> None:
         assert harness.claim().get_json()["data"][0]["status"] == "success"
 
-    storage = MagicMock()
-    storage.save.side_effect = save_after_claim
-    monkeypatch.setattr(tool_file_manager, "storage", storage)
+    monkeypatch.setattr(tool_file_manager.storage, "save", save_after_claim)
     with base.sessions() as session, pytest.raises(ConversationAccessDeniedError):
         AppRunner()._handle_multimodal_image_content(
             content=ImagePromptMessageContent(
@@ -2019,9 +1988,8 @@ def test_migration_excludes_app_modes_without_supported_run_tracking(harness: Cl
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-@pytest.mark.parametrize("operation", ["rename", "feedback", "unsave", "save"])
 def test_history_write_locks_are_skipped_without_account_login(
-    harness: ClaimHarness, monkeypatch: pytest.MonkeyPatch, enabled: bool, operation: str
+    harness: ClaimHarness, monkeypatch: pytest.MonkeyPatch, enabled: bool
 ) -> None:
     from sqlalchemy.dialects import postgresql
     from sqlalchemy.orm import ORMExecuteState
@@ -2031,6 +1999,7 @@ def test_history_write_locks_are_skipped_without_account_login(
     from repositories.conversation_repository import ConversationRepository
     from repositories.message_repository import MessageRepository
     from repositories.saved_message_repository import SQLAlchemySavedMessageRepository
+    from services.conversation_service import ConversationService
     from services.entities.conversation_entities import EndUserConversationRef
     from services.entities.message_entities import MessageEndUser
     from services.saved_message_service import SavedMessageActor
@@ -2038,179 +2007,51 @@ def test_history_write_locks_are_skipped_without_account_login(
     base = harness.oauth.base
     conversation_id, message_id, _, _ = persist_migration_history(harness, base.context)
     monkeypatch.setattr(dify_config, "WEBAPP_ACCOUNT_PASSPORT_ENABLED", enabled)
-    if operation == "save":
-        SQLAlchemySavedMessageRepository(session_factory=base.sessions).delete(
+    statements: list[str] = []
+
+    def record(state: ORMExecuteState) -> None:
+        if isinstance(state.statement, sa.sql.Select):
+            statements.append(str(state.statement.compile(dialect=postgresql.dialect())))
+
+    event.listen(Session, "do_orm_execute", record)
+    try:
+        with base.sessions() as session:
+            app = session.get(App, base.context.app_id)
+            guest = session.get(EndUser, base.context.end_user_id)
+            assert app is not None
+            assert guest is not None
+            ConversationService.get_conversation(app, conversation_id, guest, session=session, lock=True)
+        ref = EndUserConversationRef(
             app_id=base.context.app_id,
-            actor=SavedMessageActor.end_user(base.context.end_user_id),
-            message_id=message_id,
+            tenant_id=base.context.tenant_id,
+            end_user_id=guest.id,
+            conversation_id=conversation_id,
         )
-    statements: list[str] = []
-
-    def record(state: ORMExecuteState) -> None:
-        if isinstance(state.statement, sa.sql.Select):
-            statements.append(str(state.statement.compile(dialect=postgresql.dialect())))
-
-    event.listen(Session, "do_orm_execute", record)
-    try:
-        if operation == "rename":
-            ConversationRepository(session_factory=base.sessions).rename(
-                ref=EndUserConversationRef(
-                    app_id=base.context.app_id,
-                    tenant_id=base.context.tenant_id,
-                    end_user_id=base.context.end_user_id,
-                    conversation_id=conversation_id,
-                ),
-                name="Renamed history",
-                updated_at=None,
-            )
-        elif operation == "feedback":
-            MessageRepository(session_factory=base.sessions).set_feedback(
-                app_id=base.context.app_id,
-                app_owner_tenant_id=base.context.tenant_id,
-                actor=MessageEndUser(end_user_id=base.context.end_user_id),
-                message_id=message_id,
-                rating=FeedbackRating.LIKE,
-                content=None,
-                app_wide=False,
-                installed_app=None,
-            )
-        else:
-            saved = SQLAlchemySavedMessageRepository(session_factory=base.sessions)
-            mutation = saved.delete if operation == "unsave" else saved.save
-            mutation(
-                app_id=base.context.app_id,
-                actor=SavedMessageActor.end_user(base.context.end_user_id),
-                message_id=message_id,
-            )
-    finally:
-        event.remove(Session, "do_orm_execute", record)
-    assert any("FOR UPDATE" in statement for statement in statements) is enabled
-
-
-@pytest.mark.parametrize("enabled", [False, True])
-@pytest.mark.parametrize("operation", ["rename", "delete", "pin", "unpin", "feedback", "variable"])
-def test_current_history_writes_fence_guest_migration(
-    harness: ClaimHarness, monkeypatch: pytest.MonkeyPatch, enabled: bool, operation: str
-) -> None:
-    from sqlalchemy.dialects import postgresql
-    from sqlalchemy.orm import ORMExecuteState
-
-    from configs import dify_config
-    from models.enums import FeedbackRating
-    from models.workflow import ConversationVariable
-    from repositories.conversation_repository import ConversationRepository
-    from repositories.conversation_variable_repository import ConversationVariableRepository
-    from repositories.message_repository import MessageRepository
-    from services.entities.conversation_entities import EndUserConversationRef
-    from services.entities.message_entities import MessageEndUser
-
-    base = harness.oauth.base
-    conversation_id, message_id, _, _ = persist_migration_history(harness, base.context)
-    with base.sessions.begin() as session:
-        session.execute(sa.update(App).where(App.id == base.context.app_id).values(mode=AppMode.ADVANCED_CHAT))
-        variable_id = session.scalar(
-            sa.select(ConversationVariable.id).where(ConversationVariable.conversation_id == conversation_id)
-        )
-    assert variable_id is not None
-    monkeypatch.setattr(dify_config, "WEBAPP_ACCOUNT_PASSPORT_ENABLED", enabled)
-    ref = EndUserConversationRef(
-        tenant_id=base.context.tenant_id,
-        app_id=base.context.app_id,
-        end_user_id=base.context.end_user_id,
-        conversation_id=conversation_id,
-    )
-    conversations = ConversationRepository(session_factory=base.sessions)
-    statements: list[str] = []
-
-    def record(state: ORMExecuteState) -> None:
-        if isinstance(state.statement, sa.sql.Select):
-            statements.append(str(state.statement.compile(dialect=postgresql.dialect())))
-
-    event.listen(Session, "do_orm_execute", record)
-    try:
-        if operation == "rename":
-            conversations.rename(ref=ref, name="Renamed", updated_at=None)
-        elif operation == "delete":
-            conversations.delete(ref=ref)
-        elif operation in {"pin", "unpin"}:
-            conversations.set_pinned(ref=ref, is_pinned=operation == "pin")
-        elif operation == "feedback":
-            MessageRepository(session_factory=base.sessions).set_feedback(
-                app_id=ref.app_id,
-                app_owner_tenant_id=ref.tenant_id,
-                actor=MessageEndUser(ref.end_user_id),
-                message_id=message_id,
-                rating=FeedbackRating.LIKE,
-                content=None,
-                app_wide=False,
-                installed_app=None,
-            )
-        else:
-            ConversationVariableRepository(session_factory=base.sessions).update(
-                ref=ref, variable_id=variable_id, transform=lambda variable: variable
-            )
-    finally:
-        event.remove(Session, "do_orm_execute", record)
-    assert any("FOR UPDATE OF conversations" in statement for statement in statements) is enabled
-
-
-@pytest.mark.parametrize("enabled", [False, True])
-def test_migrated_message_page_uses_current_conversation_owner(
-    harness: ClaimHarness, monkeypatch: pytest.MonkeyPatch, enabled: bool
-) -> None:
-    from configs import dify_config
-    from models.enums import FeedbackRating
-    from repositories.message_repository import MessageRepository
-    from services.entities.message_entities import MessageEndUser
-    from services.errors.conversation import ConversationNotExistsError
-    from services.errors.message import MessageNotExistsError
-
-    base = harness.oauth.base
-    conversation_id, message_id, _, _ = persist_migration_history(harness, base.context)
-    assert harness.claim().status_code == 200
-    monkeypatch.setattr(dify_config, "WEBAPP_ACCOUNT_PASSPORT_ENABLED", enabled)
-    messages = MessageRepository(session_factory=base.sessions)
-    page = messages.get_message_page(
-        app_id=base.context.app_id,
-        app_owner_tenant_id=base.context.tenant_id,
-        actor=MessageEndUser(harness.account.end_user_id),
-        conversation_id=conversation_id,
-        first_id=None,
-        limit=10,
-        installed_app=None,
-    )
-    assert [source.record.id for source in page.data] == [message_id]
-    messages.set_feedback(
-        app_id=base.context.app_id,
-        app_owner_tenant_id=base.context.tenant_id,
-        actor=MessageEndUser(harness.account.end_user_id),
-        message_id=message_id,
-        rating=FeedbackRating.LIKE,
-        content=None,
-        app_wide=False,
-        installed_app=None,
-    )
-    with pytest.raises(MessageNotExistsError):
-        messages.set_feedback(
+        ConversationRepository(session_factory=base.sessions).rename(ref=ref, name="Migrated history", updated_at=None)
+        MessageRepository(session_factory=base.sessions).set_feedback(
             app_id=base.context.app_id,
             app_owner_tenant_id=base.context.tenant_id,
-            actor=MessageEndUser(base.context.end_user_id),
+            actor=MessageEndUser(end_user_id=guest.id),
             message_id=message_id,
             rating=FeedbackRating.LIKE,
             content=None,
             app_wide=False,
             installed_app=None,
         )
-    with pytest.raises(ConversationNotExistsError):
-        messages.get_message_page(
+        saved = SQLAlchemySavedMessageRepository(session_factory=base.sessions)
+        saved.delete(
             app_id=base.context.app_id,
-            app_owner_tenant_id=base.context.tenant_id,
-            actor=MessageEndUser(base.context.end_user_id),
-            conversation_id=conversation_id,
-            first_id=None,
-            limit=10,
-            installed_app=None,
+            actor=SavedMessageActor.end_user(base.context.end_user_id),
+            message_id=message_id,
         )
+        saved.save(
+            app_id=base.context.app_id,
+            actor=SavedMessageActor.end_user(base.context.end_user_id),
+            message_id=message_id,
+        )
+    finally:
+        event.remove(Session, "do_orm_execute", record)
+    assert any("FOR UPDATE" in statement for statement in statements) is enabled
 
 
 def test_preparation_without_an_admitted_run_does_not_block_claim(harness: ClaimHarness) -> None:

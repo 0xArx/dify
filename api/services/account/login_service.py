@@ -204,11 +204,10 @@ class ConsoleAuthenticationService:
         self._defer_workspace_creation = defer_workspace_creation
 
     def login_with_password(self, command: PasswordLoginCommand) -> PasswordLoginResult:
-        """Verify credentials and prepare a workspace for Console sign-in.
+        """Verify credentials and prepare a workspace only for ordinary Console sign-in.
 
         An explicit invitation must be live and match the email before issuing a session.
-        Invitation sign-in may provision a personal workspace when allowed, but never joins
-        the invited workspace. End User sign-in does not provision a workspace.
+        Invitation sign-in neither creates a personal workspace nor joins the invited workspace.
         """
         if command.mode == LoginMode.END_USER and command.invite_token is not None:
             raise ValueError("End User login cannot accept a workspace invitation.")

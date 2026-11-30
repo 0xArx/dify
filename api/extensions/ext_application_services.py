@@ -292,7 +292,6 @@ from services.web_passport_gateways import (
 from services.web_passport_service import WebPassportService
 from services.webapp_access_adapters import EnterpriseWebAppAccessPolicyGateway
 from services.webapp_access_query_service import WebAppAccessQueryService, WebAppAccessUnavailableError
-from services.workflow.tool_credentials import get_tool_connection_requirements
 from services.workflow_app_log_query_service import WorkflowAppLogQueryService
 from services.workflow_run_service import WorkflowRunService
 from services.workflow_statistic_query_service import WorkflowStatisticQueryService
@@ -360,12 +359,12 @@ class AppScopedEndUserServices:
 
 @dataclass(frozen=True, slots=True)
 class ApplicationServices:
+    consumer: ConsumerService
     moderation: ModerationService
     annotation_commands: AnnotationCommandService
     annotation_imports: AnnotationImportService
     annotation_queries: AnnotationQuery
     annotation_reply: AnnotationReplyService
-    consumer: ConsumerService
     rbac: RBACServices
     agent_apps: AgentAppServices
     workflow_composer: WorkflowComposerGateway
@@ -498,8 +497,10 @@ def _build_oauth_device_service(
     )
 
 
-def _build_file_grant_service(*, database_client: sessionmaker[Session]) -> FileGrantService:
-    repository = FileGrantRepository(session_factory=database_client)
+def _build_file_grant_service(
+    *, database_client: sessionmaker[Session], repository: FileGrantRepository
+) -> FileGrantService:
+    """Wire the file grant service to the shared file metadata repository."""
     return FileGrantService(
         repository=repository,
         files=FileGrantFileGateway(
@@ -551,7 +552,6 @@ def build_application_services(
     installation_state = InstallationStateRepository(session_factory=database_client)
     app_definition_repository = AppDefinitionQueryRepository(session_factory=database_client)
     app_definitions = AppDefinitionQueryService(
-        get_connection_requirements=get_tool_connection_requirements,
         definitions=app_definition_repository,
         plugin_verified=PluginService.is_plugin_verified,
         plugin_readme=PluginService.fetch_plugin_readme,
@@ -619,6 +619,7 @@ def build_application_services(
     oauth_server = _build_oauth_server_service(database_client=database_client, redis=redis)
     console_apps = ConsoleAppRepository(session_factory=database_client)
     agent_app_repository = build_agent_app_repository(database_client=database_client)
+    file_grant_repository = FileGrantRepository(session_factory=database_client)
     rbac = build_rbac_services(
         workspaces=workspace_repository,
         workspace_members=workspace_members,
@@ -726,11 +727,6 @@ def build_application_services(
         trigger_builders=triggers.builders,
         trigger_providers=trigger_providers,
     )
-    end_user_connections = build_end_user_connections(database_client=database_client)
-    end_user_connection_oauth = build_end_user_connection_oauth(database_client=database_client)
-    end_user_connection_preflight = build_end_user_connection_preflight(
-        database_client=database_client, connections=end_user_connections
-    )
     conversations = ConversationRepository(session_factory=database_client)
     conversation_names = ConversationNameService(
         conversations=conversations,
@@ -768,7 +764,11 @@ def build_application_services(
         store_csv=store_log_export_csv,
         open_csv=open_log_export_csv,
     )
-
+    end_user_connections = build_end_user_connections(database_client=database_client)
+    end_user_connection_oauth = build_end_user_connection_oauth(database_client=database_client)
+    end_user_connection_preflight = build_end_user_connection_preflight(
+        database_client=database_client, connections=end_user_connections
+    )
     web_passport = WebPassportService(
         passports=web_passport_repository,
         auth=DeploymentWebPassportAuthGateway(
@@ -793,6 +793,14 @@ def build_application_services(
         webapp_auth_enabled=webapp_auth_enabled,
     )
     return ApplicationServices(
+        consumer=build_consumer_service(
+            database_client=database_client,
+            access=installed_apps.access,
+            shared_apps_enabled=webapp_auth_enabled,
+            management=end_user_connections,
+            identities=web_identity,
+            tokens=web_passport_tokens,
+        ),
         moderation=build_moderation_service(database_client=database_client),
         annotation_commands=AnnotationCommandService(
             annotations=annotations,
@@ -820,14 +828,6 @@ def build_application_services(
             enable_task=enable_annotation_reply_task.delay,
             disable_task=disable_annotation_reply_task.delay,
         ),
-        consumer=build_consumer_service(
-            database_client=database_client,
-            access=installed_apps.access,
-            shared_apps_enabled=webapp_auth_enabled,
-            management=end_user_connections,
-            identities=web_identity,
-            tokens=web_passport_tokens,
-        ),
         rbac=rbac,
         conversation_names=conversation_names,
         conversation_commands=conversation_commands,
@@ -843,6 +843,7 @@ def build_application_services(
         accounts=account_services,
         apps=apps,
         credential_queries=credential_queries,
+        workflow_composer=WorkflowComposerGateway(session_factory=database_client),
         workflow_test_credentials=WorkflowTestCredentialService(
             drafts=AppDefinitionQueryRepository(session_factory=database_client),
             access=BuilderTestAccessGateway(
@@ -858,13 +859,15 @@ def build_application_services(
             ),
             planner=DraftTestCredentialPlanner(),
             credentials=WorkspaceTestCredentialGateway(
-                queries=credential_queries,
+                queries=CredentialQueryRepository(session_factory=database_client),
                 auth=PluginCredentialAuthClient(),
             ),
         ),
-        workflow_composer=WorkflowComposerGateway(session_factory=database_client),
         agent_apps=build_agent_app_services(
-            database_client=database_client, rbac_members=rbac.members, apps=agent_app_repository
+            database_client=database_client,
+            rbac_members=rbac.members,
+            apps=agent_app_repository,
+            config_files=file_grant_repository,
         ),
         agent_versions=build_agent_version_service(database_client=database_client),
         agent_invite_options=build_agent_invite_options_service(
@@ -949,7 +952,7 @@ def build_application_services(
             app_access=webapp_access,
             app_sessions=web_app_sessions,
             audit=LoggingWebAuthenticationAuditGateway(logger=logging.getLogger("controllers.web.login")),
-            private_app_access_enabled=deployment_edition == DeploymentEdition.ENTERPRISE,
+            private_app_access_enabled=webapp_auth_enabled,
         ),
         installed_apps=installed_apps,
         web_app_runtime=WebAppRuntimeQueryService(
@@ -979,7 +982,7 @@ def build_application_services(
             features=feature_gateway,
             app_dsl_version=CURRENT_APP_DSL_VERSION,
         ),
-        file_grants=_build_file_grant_service(database_client=database_client),
+        file_grants=_build_file_grant_service(database_client=database_client, repository=file_grant_repository),
         files=file_service,
         human_input_file_uploads=HumanInputFileUploadService(
             uploads=SQLAlchemyHumanInputFileUploadRepository(session_factory=database_client),
@@ -1046,7 +1049,9 @@ def build_application_services(
             states=SQLAlchemyStepByStepTourStateRepository(session_factory=database_client),
             enabled=dify_config.ENABLE_STEP_BY_STEP_TOUR,
             rollout_started_at=dify_config.STEP_BY_STEP_TOUR_ROLLOUT_STARTED_AT,
-            require_workspace_creation=deployment_edition == DeploymentEdition.CLOUD,
+            require_workspace_creation=SystemFeatureService.requires_first_workspace_activation(
+                deployment_edition=deployment_edition
+            ),
         ),
         recommended_app_queries=recommended_app_queries,
         recommended_app_packages=recommended_app_packages,

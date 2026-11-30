@@ -35,7 +35,7 @@ const recoverWebAppAuthorization = (
   const address = resolveWebAppAddress()
   if (
     !address ||
-    (address.kind !== 'environment' && getWebAppLoginMode() !== 'end_user') ||
+    (address.kind !== 'environment' && getWebAppLoginMode(address) !== 'end_user') ||
     (error.reason !== 'APPDEPLOY_UNAUTHORIZED' && error.code !== 'unauthorized') ||
     (url && isWebAppAuthorizationEndpoint(url))
   )
@@ -76,6 +76,7 @@ export type IOtherOptions = {
   bodyStringify?: boolean
   needAllResponseContent?: boolean
   deleteContentType?: boolean
+  /** Lets the caller handle a regular 401 without triggering Console session recovery. */
   handleUnauthorizedLocally?: boolean
 
   /** If true, behaves like standard fetch: no URL prefix, returns raw Response */
@@ -193,7 +194,7 @@ export const request = async <T>(url: string, options = {}, otherOptions?: IOthe
         isPublicAPI &&
         canRecoverWebAppAuthorization(requestGuard) &&
         address &&
-        (address.kind === 'environment' || getWebAppLoginMode() === 'end_user') &&
+        (address.kind === 'environment' || getWebAppLoginMode(address) === 'end_user') &&
         !isWebAppAuthorizationEndpoint(url)
       )
         completeWebAppAuthorizationRecovery(address)
@@ -243,7 +244,7 @@ export const request = async <T>(url: string, options = {}, otherOptions?: IOthe
         return Promise.reject(err)
       }
       if (isPublicAPI && code === 'unauthorized') {
-        if (getWebAppLoginMode() !== 'end_user') {
+        if (getWebAppLoginMode(resolveWebAppAddress()) !== 'end_user') {
           markErrorHandled(err)
           requiredWebSSOLogin()
         }
