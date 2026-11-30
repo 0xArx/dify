@@ -48,10 +48,10 @@ def load_migration(
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    module.op = Operations(MigrationContext.configure(connection))
     assert callable(module.upgrade)
     assert callable(module.downgrade)
-    return ConnectionMigration(upgrade=module.upgrade, downgrade=module.downgrade)
+    bind = Operations.context(MigrationContext.configure(connection))
+    return ConnectionMigration(upgrade=bind(module.upgrade), downgrade=bind(module.downgrade))
 
 
 @pytest.fixture
