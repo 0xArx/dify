@@ -1,7 +1,7 @@
 import importlib.util
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol, cast
 from uuid import uuid4
 
 import pytest
@@ -32,26 +32,26 @@ TABLE_NAMES = {
 }
 
 
-class ConnectionMigration(Protocol):
-    op: Operations
-
-    def upgrade(self) -> None: ...
-
-    def downgrade(self) -> None: ...
+@dataclass(frozen=True)
+class ConnectionMigration:
+    upgrade: Callable[[], None]
+    downgrade: Callable[[], None]
 
 
 def load_migration(
     connection: sa.Connection, filename: str = "2026_10_21_1000-c91e4a7b2d60_add_end_user_connections.py"
 ) -> ConnectionMigration:
+    """Load a migration file and bind its entry points to the test connection without running DDL."""
     path = Path(__file__).resolve().parents[3] / "migrations/versions" / filename
     spec = importlib.util.spec_from_file_location("end_user_connections_migration", path)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    migration = cast(ConnectionMigration, module)
-    migration.op = Operations(MigrationContext.configure(connection))
-    return migration
+    module.op = Operations(MigrationContext.configure(connection))
+    assert callable(module.upgrade)
+    assert callable(module.downgrade)
+    return ConnectionMigration(upgrade=module.upgrade, downgrade=module.downgrade)
 
 
 @pytest.fixture
