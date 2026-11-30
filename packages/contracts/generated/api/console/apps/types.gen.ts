@@ -7154,7 +7154,9 @@ export type GetAppsByAppIdConversationLogExportsByTaskIdFileData = {
     app_id: string
     task_id: string
   }
-  query?: never
+  query?: {
+    workspace_id?: string
+  }
   url: '/apps/{app_id}/conversation-log-exports/{task_id}/file'
 }
 
@@ -8595,7 +8597,9 @@ export type GetAppsByAppIdWorkflowLogExportsByTaskIdFileData = {
     app_id: string
     task_id: string
   }
-  query?: never
+  query?: {
+    workspace_id?: string
+  }
   url: '/apps/{app_id}/workflow-log-exports/{task_id}/file'
 }
 
