@@ -46,6 +46,15 @@ describe('plugins/utils', () => {
       expect(getPluginCardIconUrl(createPlugin(), 'icon.png', '')).toBe('icon.png')
     })
 
+    it('preserves nested workspace filenames and their URL delimiters', () => {
+      const filename = 'themes/night/plus+and&hash# 2.svg'
+      const icon = getPluginCardIconUrl(createPlugin(), filename, 'tenant-1')
+      const url = new URL(String(icon), 'https://console.example')
+      expect(url.searchParams.get('filename')).toBe(filename)
+      expect(url.searchParams.get('tenant_id')).toBe('tenant-1')
+      expect(url.hash).toBe('')
+    })
+
     it('builds the workspace icon url for tenant-scoped plugins', () => {
       expect(getPluginCardIconUrl(createPlugin(), 'icon.png', 'tenant-1')).toBe(
         `${API_PREFIX}/workspaces/current/plugin/icon?tenant_id=tenant-1&filename=icon.png`,

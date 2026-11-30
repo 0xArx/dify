@@ -85,7 +85,7 @@ const Loaded: React.FC<LoadedProps> = ({
           uniqueIdentifier,
         )
         const { all_installed, task_id } = response
-        handleInstallTaskStart(response)
+        handleInstallTaskStart(response, { identifier: uniqueIdentifier, declaration: payload })
 
         taskId = task_id
         isInstalled = all_installed
@@ -99,7 +99,7 @@ const Loaded: React.FC<LoadedProps> = ({
             uniqueIdentifier,
           )
           const { all_installed, task_id } = response
-          handleInstallTaskStart(response)
+          handleInstallTaskStart(response, { identifier: uniqueIdentifier, declaration: payload })
           taskId = task_id
           isInstalled = all_installed
         } else {
@@ -112,7 +112,7 @@ const Loaded: React.FC<LoadedProps> = ({
             },
           })
           const { all_installed, task_id } = response
-          handleInstallTaskStart(response)
+          handleInstallTaskStart(response, { identifier: uniqueIdentifier, declaration: payload })
 
           taskId = task_id
           isInstalled = all_installed

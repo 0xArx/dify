@@ -15,7 +15,8 @@ import * as React from 'react'
 import { useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import useRefreshPluginList from '@/app/components/plugins/install-plugin/hooks/use-refresh-plugin-list'
-import { API_PREFIX } from '@/config'
+import PluginIdentityIcon from '@/app/components/plugins/marketplace/plugin-identity-icon'
+import { getWorkspacePluginIconUrl } from '@/app/components/plugins/utils'
 import { userProfileQueryOptions } from '@/features/account-profile/client'
 import { useMarketplace } from '@/features/marketplace/client'
 import { useResolvedTheme } from '@/features/theme/hooks'
@@ -107,13 +108,6 @@ const PluginItem: FC<Props> = ({
   const titleId = React.useId()
   const descriptionText = getValueFromI18nObject(description)
   const marketplace = useMarketplace()
-  const iconFileName = theme === 'dark' && icon_dark ? icon_dark : icon
-  const iconSrc = iconFileName
-    ? iconFileName.startsWith('http')
-      ? iconFileName
-      : `${API_PREFIX}/workspaces/current/plugin/icon?tenant_id=${tenant_id}&filename=${iconFileName}`
-    : ''
-
   return (
     <div
       className={cn(
@@ -139,17 +133,12 @@ const PluginItem: FC<Props> = ({
       >
         {/* Header */}
         <div className="flex">
-          <div className="flex size-10 items-center justify-center overflow-hidden rounded-xl border border-components-panel-border-subtle">
-            <img
-              className="size-full"
-              decoding="async"
-              height={40}
-              loading="lazy"
-              src={iconSrc}
-              alt=""
-              width={40}
-            />
-          </div>
+          <PluginIdentityIcon
+            size={40}
+            src={getWorkspacePluginIconUrl(icon, tenant_id)}
+            darkSrc={getWorkspacePluginIconUrl(icon_dark, tenant_id)}
+            category={category}
+          />
           <div className="ms-3 w-0 grow">
             <div className="flex h-5 items-center">
               <div id={titleId} className="min-w-0">

@@ -2292,6 +2292,7 @@ function ConnectedSourceWorkflowSession({
         <SourceProviderCredentialRequiredCard
           icon={
             <SourceProviderIcon
+              framed={false}
               fallbackIcon={installedProviderOption.fallbackIcon}
               icon={datasourceProviderIcon(datasourceProvider)}
             />

@@ -15,8 +15,8 @@ import type {
   Node,
   ValueSelector,
 } from '../types'
+import type { ToolIconSources } from './use-tool-icon'
 import type { ModelItem } from '@/app/components/header/account-setting/model-provider-page/declarations'
-import type { Emoji } from '@/app/components/tools/types'
 import type { EditorResource } from '@/app/components/workflow/editor-resource/resource'
 import type { AgentToolPublishIssue } from '@/features/agent-v2/agent-editor/tool-provider-catalog'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -79,15 +79,14 @@ import useNodesAvailableVarList, {
   useGetNodesAvailableVarList,
 } from './use-nodes-available-var-list'
 import { useNodesMetaData } from './use-nodes-meta-data'
-import { useGetToolIcon } from './use-tool-icon'
+import { useGetToolIconSources } from './use-tool-icon'
 
 const EMPTY_MODEL_PROVIDERS: ModelProviderSummaryResponse[] = []
 
-export type ChecklistItem = {
+export type ChecklistItem = ToolIconSources & {
   id: string
   type: BlockEnum | string
   title: string
-  toolIcon?: string | Emoji
   unConnected?: boolean
   errorMessages: string[]
   canNavigate: boolean
@@ -242,7 +241,7 @@ export const useChecklist = (nodes: Node[], edges: Edge[]) => {
   )
   const { data: triggerPlugins } = useQuery(allTriggerPluginsQueryOptions())
   const datasetsDetail = useDatasetsDetailStore((s) => s.datasetsDetail)
-  const getToolIcon = useGetToolIcon()
+  const getToolIconSources = useGetToolIconSources()
   const resourceKind = useAtomValue(editorResourceKindAtom)
   const shouldCheckStartNode = resourceKind === 'app'
   const { data: modelProviders = EMPTY_MODEL_PROVIDERS } = useQuery(
@@ -465,7 +464,7 @@ export const useChecklist = (nodes: Node[], edges: Edge[]) => {
           language,
         )
 
-      const toolIcon = getToolIcon(node!.data)
+      const toolIcons = getToolIconSources(node!.data)
       if (node!.data.type === BlockEnum.Agent && !isAgentV2NodeData(node!.data)) {
         const data = node!.data as AgentNodeType
         const isReadyForCheckValid = !!strategyProviders
@@ -609,7 +608,7 @@ export const useChecklist = (nodes: Node[], edges: Edge[]) => {
             id: node!.id,
             type: node!.data.type,
             title: node!.data.title,
-            toolIcon,
+            ...toolIcons,
             unConnected: isUnconnected && !canSkipConnectionCheck,
             errorMessages,
             canNavigate: !isPluginMissing,
@@ -680,7 +679,7 @@ export const useChecklist = (nodes: Node[], edges: Edge[]) => {
     dataSourceList,
     environmentVariables,
     triggerPlugins,
-    getToolIcon,
+    getToolIconSources,
     strategyProviders,
     getCheckData,
     t,
