@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import NoCredentialsError
 from flask import Flask
 from flask.testing import FlaskClient
 from sqlalchemy import Engine, select
@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from werkzeug.test import TestResponse
 
 from constants import COOKIE_NAME_CSRF_TOKEN, HEADER_NAME_CSRF_TOKEN
-from controllers.console.app import workflow_app_log
+from controllers.console.app import workflow_app_log, workflow_log_export
 from enums import DeploymentEdition
 from enums.account import TenantAccountRole
 from extensions.ext_database import db
@@ -34,18 +34,21 @@ from models import Account, Tenant, TenantAccountJoin, WorkflowAppLog, WorkflowR
 from models.enums import CreatorUserRole, WorkflowRunTriggeredFrom
 from models.model import AppMode, DifySetup
 from models.workflow import WorkflowAppLogCreatedFrom, WorkflowType
+from repositories.log_export_notification_repository import LogExportNotificationRepository
 from repositories.workflow_app_log_query_repository import WorkflowAppLogQueryRepository
-from services.retention import log_export_adapters
-from services.retention.log_export_task import LogExportStatus
-from services.retention.log_export_task_cache import RedisLogExportTasks
-from services.retention.workflow_run.log_export_csv import WorkflowLogCsvWriter
-from services.retention.workflow_run.log_export_service import (
-    WorkflowLogExportFilters,
-    WorkflowLogExportService,
+from services.retention.log_export_storage import open_log_export_csv, store_log_export_csv
+from services.retention.log_export_task import (
+    LogExportKind,
+    LogExportStatus,
+    LogExportTaskService,
     WorkflowLogExportTask,
 )
+from services.retention.log_export_task_cache import RedisLogExportTasks
+from services.retention.workflow_run.log_export_csv import WorkflowLogCsvWriter
+from services.workflow_app_log_contracts import WorkflowLogExportFilters
 from services.workflow_app_log_query_service import WorkflowAppLogQueryService
-from tasks.log_export_tasks import prepare_log_export_task
+from tasks.log_export_tasks import dispatch_log_export_head, prepare_log_export_task
+from tests.helpers.unit.config_override import config_overrides_context
 from tests.helpers.unit.log_export_fixtures import LogExportRedisIo, LogExportStorageIo
 from tests.helpers.unit.model_factories import make_account, make_app
 
@@ -53,7 +56,8 @@ from tests.helpers.unit.model_factories import make_account, make_app
 @dataclass(frozen=True)
 class _Services:
     workflow_app_logs: WorkflowAppLogQueryService
-    workflow_log_exports: WorkflowLogExportService
+    workflow_log_exports: LogExportTaskService[WorkflowLogExportFilters]
+    log_export_notification_queries: LogExportNotificationRepository
 
 
 @dataclass(frozen=True)
@@ -182,14 +186,17 @@ def export_client(
     logs = WorkflowAppLogQueryService(logs=WorkflowAppLogQueryRepository(session_factory=sqlite_session_factory))
     app.extensions["application_services"] = _Services(
         workflow_app_logs=logs,
-        workflow_log_exports=WorkflowLogExportService(
+        log_export_notification_queries=LogExportNotificationRepository(session_factory=sqlite_session_factory),
+        workflow_log_exports=LogExportTaskService(
+            task_type=WorkflowLogExportTask,
             tasks=RedisLogExportTasks(
-                redis=redis.client, task_type=WorkflowLogExportTask, key_prefix="workflow_log_export"
+                redis=redis.client, task_type=WorkflowLogExportTask, export_kind=LogExportKind.WORKFLOW
             ),
-            dispatch=partial(log_export_adapters.dispatch_log_export_head, redis=redis.client),
-            store_csv=log_export_adapters.store_log_export_csv,
+            dispatch=partial(dispatch_log_export_head, redis=redis.client),
+            storage_prefix="workflow-log-exports",
+            store_csv=store_log_export_csv,
             write_csv=WorkflowLogCsvWriter(logs=logs).write_csv,
-            open_csv=log_export_adapters.open_log_export_csv,
+            open_csv=open_log_export_csv,
         ),
     )
     api = ExternalApi(app)
@@ -197,12 +204,12 @@ def export_client(
     logs_path = "/apps/<uuid:app_id>/workflow-app-logs"
     api.add_resource(workflow_app_log.WorkflowAppLogApi, logs_path)
     api.add_resource(workflow_app_log.WorkflowAppLogIdentityOptionsApi, f"{logs_path}/identity-options")
-    api.add_resource(workflow_app_log.WorkflowLogExportApi, path)
-    api.add_resource(workflow_app_log.WorkflowLogExportIdentityOptionsApi, f"{path}/identity-options")
-    api.add_resource(workflow_app_log.WorkflowLogExportLatestApi, f"{path}/latest")
-    api.add_resource(workflow_app_log.WorkflowLogExportTaskApi, f"{path}/<uuid:task_id>")
-    api.add_resource(workflow_app_log.WorkflowLogExportCancelApi, f"{path}/<uuid:task_id>/cancel")
-    api.add_resource(workflow_app_log.WorkflowLogExportFileApi, f"/console/api{path}/<uuid:task_id>/file")
+    api.add_resource(workflow_log_export.WorkflowLogExportApi, path)
+    api.add_resource(workflow_log_export.WorkflowLogExportPreviewApi, f"{path}/preview")
+    api.add_resource(workflow_log_export.WorkflowLogExportLatestApi, f"{path}/latest")
+    api.add_resource(workflow_log_export.WorkflowLogExportTaskApi, f"{path}/<uuid:task_id>")
+    api.add_resource(workflow_log_export.WorkflowLogExportCancelApi, f"{path}/<uuid:task_id>/cancel")
+    api.add_resource(workflow_log_export.WorkflowLogExportFileApi, f"/console/api{path}/<uuid:task_id>/file")
 
     client = app.test_client()
     with client.session_transaction() as session:
@@ -210,7 +217,7 @@ def export_client(
         session["_fresh"] = True
     token = generate_csrf_token(account.id)
     client.set_cookie(COOKIE_NAME_CSRF_TOKEN, token)
-    with patch.object(workflow_app_log, "is_cloud_edition_billing_paid_plan", return_value=True) as paid:
+    with patch.object(workflow_log_export, "is_cloud_edition_billing_paid_plan", return_value=True) as paid:
         yield _ExportClient(
             client,
             {HEADER_NAME_CSRF_TOKEN: token},
@@ -337,13 +344,6 @@ def test_workflow_list_accepts_multiple_identities_without_requiring_export_enti
     assert [(item["id"], item["source"]) for item in identities.get_json()["data"]] == [
         (former.id, "account"),
     ]
-    assert (
-        export_client.client.get(
-            f"{export_client.path}/identity-options", query_string=query, headers=export_client.headers
-        ).status_code
-        == 403
-    )
-
     logs = export_client.client.get(
         logs_path,
         query_string=[
@@ -355,6 +355,62 @@ def test_workflow_list_accepts_multiple_identities_without_requiring_export_enti
     )
     assert logs.status_code == 200
     assert [item["workflow_run"]["id"] for item in logs.get_json()["data"]] == [export_client.run_id]
+
+
+def test_workflow_log_filters_include_the_last_microsecond_of_the_selected_day(
+    export_client: _ExportClient, sqlite_session_factory: sessionmaker[Session]
+) -> None:
+    """The list, preview and CSV agree on the inclusive end before the following midnight."""
+    with sqlite_session_factory.begin() as session:
+        last_log = session.scalars(
+            select(WorkflowAppLog).where(WorkflowAppLog.workflow_run_id == export_client.run_id)
+        ).one()
+        last_log.created_at = datetime(2026, 1, 2, 23, 59, 59, 999999)
+        next_run = WorkflowRun(
+            tenant_id=last_log.tenant_id,
+            app_id=last_log.app_id,
+            workflow_id=last_log.workflow_id,
+            type=WorkflowType.WORKFLOW,
+            triggered_from=WorkflowRunTriggeredFrom.SCHEDULE,
+            version="2026-01-02",
+            status=WorkflowExecutionStatus.SUCCEEDED,
+            created_by_role=last_log.created_by_role,
+            created_by=last_log.created_by,
+        )
+        next_run.created_at = datetime(2026, 1, 3)
+        next_log = WorkflowAppLog(
+            tenant_id=last_log.tenant_id,
+            app_id=last_log.app_id,
+            workflow_id=last_log.workflow_id,
+            workflow_run_id=next_run.id,
+            created_from=last_log.created_from,
+            created_by_role=last_log.created_by_role,
+            created_by=last_log.created_by,
+        )
+        next_log.created_at = next_run.created_at
+        session.add_all([next_run, next_log])
+
+    filters = {"created_at__after": "2026-01-02T00:00:00Z", "created_at__before": "2026-01-02T23:59:59.999999Z"}
+    logs = export_client.client.get(
+        f"/apps/{export_client.app_id}/workflow-app-logs", headers=export_client.headers, query_string=filters
+    )
+    assert logs.status_code == 200
+    assert [item["workflow_run"]["id"] for item in logs.get_json()["data"]] == [export_client.run_id]
+    preview = export_client.client.get(
+        f"{export_client.path}/preview", headers=export_client.headers, query_string=filters
+    )
+    assert (preview.status_code, preview.json) == (200, {"row_count": 1})
+
+    submitted = export_client.client.post(export_client.path, headers=export_client.headers, json=filters)
+    assert submitted.status_code == 202
+    with (
+        export_client.client.application.app_context(),
+        config_overrides_context(DEPLOYMENT_EDITION=DeploymentEdition.COMMUNITY),
+    ):
+        prepare_log_export_task.run(**export_client.publish.call_args.kwargs["kwargs"])
+    (contents,) = export_client.files.values()
+    (row,) = csv.DictReader(StringIO(contents.removeprefix("\ufeff")))
+    assert (row["run_id"], row["created_at"]) == (export_client.run_id, "2026-01-02T23:59:59.999999+00:00")
 
 
 def test_workflow_export_worker_uploads_once_and_marks_task_ready(export_client: _ExportClient) -> None:
@@ -377,7 +433,10 @@ def test_workflow_export_worker_uploads_once_and_marks_task_ready(export_client:
         {"task_id": task_id, "status": "pending", "estimated_rows": 3, "progress": None},
     )
     arguments = export_client.publish.call_args.kwargs["kwargs"]
-    with export_client.client.application.app_context():
+    with (
+        export_client.client.application.app_context(),
+        config_overrides_context(DEPLOYMENT_EDITION=DeploymentEdition.COMMUNITY),
+    ):
         prepare_log_export_task.run(**arguments)
         prepare_log_export_task.run(**arguments)
 
@@ -546,7 +605,10 @@ def ready_export(export_client: _ExportClient) -> WorkflowLogExportTask:
     """Create an export and run the worker so the file and task are available for download."""
     submitted = export_client.client.post(export_client.path, headers=export_client.headers, json={})
     assert submitted.status_code == 202
-    with export_client.client.application.app_context():
+    with (
+        export_client.client.application.app_context(),
+        config_overrides_context(DEPLOYMENT_EDITION=DeploymentEdition.COMMUNITY),
+    ):
         prepare_log_export_task.run(**export_client.publish.call_args.kwargs["kwargs"])
     task_key = export_client.task_key(submitted.get_json()["task_id"])
     task = WorkflowLogExportTask.model_validate_json(export_client.redis.get(task_key))
@@ -572,7 +634,6 @@ def test_workflow_export_download_signs_cloud_s3_file(
     ttl = export_client.redis.client.ttl(key)
     task = ready_export.model_copy(update={"expires_at": utc_now() + timedelta(minutes=2)})
     export_client.redis.client.setex(key, ttl, task.model_dump_json())
-    export_client.storage.exists.side_effect = export_client.files.__contains__
     url = "https://storage.example.test/workflow-logs.csv?signature=signed"
     export_client.storage.generate_presigned_url.return_value = url
 
@@ -637,7 +698,7 @@ def test_workflow_export_download_requires_login_and_ready_task(export_client: _
     export_client.redis.get.assert_not_called()
     response = export_client.get_file(task_id)
     assert (response.status_code, response.get_json()["code"]) == (409, "workflow_log_export_task_not_ready")
-    export_client.storage.exists.assert_not_called()
+    export_client.storage.generate_presigned_url.assert_not_called()
     export_client.storage.load.assert_not_called()
 
 
@@ -646,8 +707,8 @@ def test_workflow_export_download_reports_missing_file(
     ready_export: WorkflowLogExportTask,
     config_overrides: Callable[..., None],
 ) -> None:
-    config_overrides(STORAGE_TYPE=StorageType.S3)
-    export_client.storage.exists.return_value = False
+    config_overrides(DEPLOYMENT_EDITION=DeploymentEdition.COMMUNITY, STORAGE_TYPE=StorageType.S3)
+    export_client.storage.load.side_effect = FileNotFoundError
 
     response = export_client.get_file(ready_export.task_id)
 
@@ -655,15 +716,16 @@ def test_workflow_export_download_reports_missing_file(
     export_client.storage.generate_presigned_url.assert_not_called()
 
 
-def test_workflow_export_download_propagates_s3_failure(
+def test_workflow_export_download_propagates_signing_failure(
     export_client: _ExportClient,
     ready_export: WorkflowLogExportTask,
     config_overrides: Callable[..., None],
 ) -> None:
     config_overrides(STORAGE_TYPE=StorageType.S3)
-    export_client.storage.exists.side_effect = ClientError({"Error": {"Code": "AccessDenied"}}, "HeadObject")
+    export_client.storage.generate_presigned_url.side_effect = NoCredentialsError
 
     response = export_client.get_file(ready_export.task_id)
 
     assert response.status_code == 500
-    export_client.storage.generate_presigned_url.assert_not_called()
+    export_client.storage.generate_presigned_url.assert_called_once()
+    export_client.storage.load.assert_not_called()

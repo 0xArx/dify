@@ -1,16 +1,17 @@
 import type { WorkflowLogFilterOptions, WorkflowLogQuery } from './log-filters'
-import type { CloudSandboxPlanState } from '@/features/log-export/cloud-sandbox-retention'
-import type { LogIdentity } from '@/features/log-export/log-identity'
+import type { LogIdentity } from '@/features/logs/filters/log-identity'
+import type { CloudSandboxPlanState } from '@/features/logs/filters/log-time-range'
 import { skipToken } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { API_PREFIX } from '@/config'
-import { LogExportDialog, LogExportSelect } from '@/features/log-export/dialog'
-import { logIdentityLabels } from '@/features/log-export/log-identity'
-import { LogIdentityField } from '@/features/log-export/log-identity-picker'
-import { LogTimeRangePicker } from '@/features/log-export/log-time-range-picker'
-import { logExportRequest, useLogExport } from '@/features/log-export/use-log-export'
-import { consoleClient, consoleQuery } from '@/service/console'
+import { LogExportDialog } from '@/features/log-export/dialog'
+import { useLogExport } from '@/features/log-export/use-log-export'
+import { LogFilterSelect } from '@/features/logs/filters/log-filter-select'
+import { logIdentityLabels } from '@/features/logs/filters/log-identity'
+import { LogIdentityField } from '@/features/logs/filters/log-identity-picker'
+import { LogTimeRangePicker } from '@/features/logs/filters/log-time-range-picker'
+import { consoleQuery } from '@/service/console'
 import { toWorkflowLogFilters } from './log-filters'
 
 const exportsApi = consoleQuery.apps.byAppId.workflowLogExports
@@ -36,6 +37,7 @@ export function WorkflowLogExportDialog({
   const [selection, setSelection] = useState(currentQueryParams)
   const { period, customRange, status, identities } = selection
   const params = { app_id: appId }
+  const taskParams = (taskId: string) => ({ ...params, task_id: taskId })
   const query = toWorkflowLogFilters(
     { period, customRange, status, identities },
     planState,
@@ -43,25 +45,15 @@ export function WorkflowLogExportDialog({
   )
   const { create, latest, preview, dialogState, progressState, onViewProgress } = useLogExport({
     enabled: planState === 'unrestricted',
-    latestOptions: exportsApi.latest.get.queryOptions({ ...logExportRequest, input: { params } }),
-    previewOptions: exportsApi.preview.get.queryOptions({
-      ...logExportRequest,
-      input: { params, query },
-    }),
-    createOptions: exportsApi.post.mutationOptions(logExportRequest),
+    latestOptions: exportsApi.latest.get.queryOptions({ input: { params } }),
+    previewOptions: exportsApi.preview.get.queryOptions({ input: { params, query } }),
+    createOptions: exportsApi.post.mutationOptions,
+    cancelOptions: exportsApi.byTaskId.cancel.post.mutationOptions,
+    emailOptions: exportsApi.byTaskId.put.mutationOptions,
+    taskParams,
     statusOptions: (taskId) =>
       exportsApi.byTaskId.get.queryOptions({
-        ...logExportRequest,
-        input: taskId ? { params: { ...params, task_id: taskId } } : skipToken,
-      }),
-    cancelExport: (taskId) =>
-      consoleClient.apps.byAppId.workflowLogExports.byTaskId.cancel.post({
-        params: { ...params, task_id: taskId },
-      }),
-    updateEmailNotification: (taskId, enabled) =>
-      consoleClient.apps.byAppId.workflowLogExports.byTaskId.put({
-        params: { ...params, task_id: taskId },
-        body: { enabled },
+        input: taskId ? { params: taskParams(taskId) } : skipToken,
       }),
   })
   const fileUrl = (taskId: string) =>
@@ -118,7 +110,7 @@ export function WorkflowLogExportDialog({
         }
         disabled={disabled}
       />
-      <LogExportSelect
+      <LogFilterSelect
         label={t(($) => $['table.header.status'], { ns: 'appLog' })}
         value={status ?? 'all'}
         options={filterOptions.statuses}

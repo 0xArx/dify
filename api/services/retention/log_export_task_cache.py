@@ -17,6 +17,7 @@ from redis.exceptions import (
     TryAgainError,
 )
 
+from extensions.redis_names import serialize_redis_name
 from libs.datetime_utils import utc_now
 from services.retention.log_export_task import (
     LogExportKind,
@@ -37,7 +38,7 @@ _LEASE_SECONDS = 120
 _DISPATCH_LEASE_SECONDS = 600
 _READY_TASK_TTL = timedelta(days=7)
 _TERMINAL_TASK_TTL = timedelta(days=1)
-LOG_EXPORT_QUEUE_KEY_PREFIX = "log_export_queue:"
+_LOG_EXPORT_QUEUE_KEY_PREFIX = "log_export_queue:"
 
 _SAVE_LOG_EXPORT_TASK = """
 -- The task key identifies a previously admitted submission after a lost Redis response.
@@ -75,7 +76,13 @@ redis.call("ZREMRANGEBYSCORE", KEYS[5], "-inf", now)
 if redis.call("ZCARD", KEYS[5]) > redis.call("LLEN", KEYS[1]) or redis.call("EXISTS", KEYS[3]) == 1 then
     return 0
 end
-return redis.call("SET", KEYS[4], "1", "EX", ARGV[3], "NX") and 1 or 0
+local reservation = redis.call("GET", KEYS[4])
+if reservation then
+    -- Redis may replay the reservation after it wrote the key but lost the reply.
+    return reservation == ARGV[4] and 1 or 0
+end
+redis.call("SET", KEYS[4], ARGV[4], "EX", ARGV[3])
+return 1
 """
 
 _CLAIM_LOG_EXPORT_TASK = """
@@ -171,9 +178,26 @@ return 1
 """
 
 
+def _task_key_prefix(export_kind: LogExportKind) -> str:
+    return f"{export_kind.value}_log_export"
+
+
+_EXPORT_KINDS_BY_PREFIX = {_task_key_prefix(kind): kind for kind in LogExportKind}
+
+
+def log_export_task_key(*, tenant_id: str, app_id: str, task_id: str, export_kind: LogExportKind) -> str:
+    """Build the persisted task key, hash-tagged to the workspace's Redis Cluster slot."""
+    return f"{_task_key_prefix(export_kind)}:{{{tenant_id}}}:{app_id}:{task_id}"
+
+
+def log_export_email_key(task_key: str) -> str:
+    """Derive the email preference key in the same cluster slot as its task."""
+    return f"{task_key}:email"
+
+
 def _queue_key(tenant_id: str) -> str:
     """Use the same cluster hash tag as the task, lease, and active requester index."""
-    return f"{LOG_EXPORT_QUEUE_KEY_PREFIX}{{{tenant_id}}}"
+    return f"{_LOG_EXPORT_QUEUE_KEY_PREFIX}{{{tenant_id}}}"
 
 
 def _active_key(tenant_id: str) -> str:
@@ -181,8 +205,16 @@ def _active_key(tenant_id: str) -> str:
     return f"log_export_active:{{{tenant_id}}}"
 
 
+def iter_log_export_queue_tenants(redis: "RedisClientWrapper") -> Generator[str]:
+    """Read workspace IDs from the physical Redis keys for active export queues."""
+    prefix = serialize_redis_name(f"{_LOG_EXPORT_QUEUE_KEY_PREFIX}{{")
+    for raw in redis.scan_iter(match=f"{prefix}*}}", count=500):
+        key = raw.decode() if isinstance(raw, bytes) else raw
+        yield key.removeprefix(prefix).removesuffix("}")
+
+
 def reserve_log_export_dispatch(redis: "RedisClientWrapper", tenant_id: str) -> tuple[LogExportKind, str, str] | None:
-    """Reserve a delivery window for the current queue head, returning its kind, app and task IDs."""
+    """Reserve delivery for the queue head with a token stable across Redis command retries."""
     queue = _queue_key(tenant_id)
     head = redis.register_script(_READ_LOG_EXPORT_HEAD)
     reserve = redis.register_script(_RESERVE_LOG_EXPORT_DISPATCH)
@@ -190,10 +222,10 @@ def reserve_log_export_dispatch(redis: "RedisClientWrapper", tenant_id: str) -> 
         entry = raw.decode() if isinstance(raw, bytes) else raw
         task_key, requester = entry.rsplit(":", 1)
         prefix, _, app_id, task_id = task_key.split(":", 3)
-        kind = LogExportKind(prefix.removesuffix("_log_export"))
+        kind = _EXPORT_KINDS_BY_PREFIX[prefix]
         result = reserve(
             keys=[queue, task_key, f"{task_key}:lease", f"{task_key}:dispatch", _active_key(tenant_id)],
-            args=[entry, f"{app_id}:{requester}", _DISPATCH_LEASE_SECONDS],
+            args=[entry, f"{app_id}:{requester}", _DISPATCH_LEASE_SECONDS, uuid4().hex],
         )
         if result >= 0:
             return (kind, app_id, task_id) if result else None
@@ -224,20 +256,20 @@ class RedisLogExportTasks[FiltersT]:
     """Scope temporary export tasks to their application family, workspace and app."""
 
     def __init__(
-        self, *, redis: "RedisClientWrapper", task_type: type[LogExportTask[FiltersT]], key_prefix: str
+        self, *, redis: "RedisClientWrapper", task_type: type[LogExportTask[FiltersT]], export_kind: LogExportKind
     ) -> None:
-        """Bind the Redis client and the model and key prefix for one application family."""
+        """Bind the Redis client and task model for one export kind."""
         self._redis = redis
         self._task_type = task_type
-        self._key_prefix = key_prefix
+        self._export_kind = export_kind
 
     def _key(self, *, tenant_id: str, app_id: str, task_id: str) -> str:
         """Keep task and capacity keys for one workspace in the same Redis Cluster slot."""
-        return f"{self._key_prefix}:{{{tenant_id}}}:{app_id}:{task_id}"
+        return log_export_task_key(tenant_id=tenant_id, app_id=app_id, task_id=task_id, export_kind=self._export_kind)
 
     def _latest_key(self, *, tenant_id: str, app_id: str, requested_by: str) -> str:
         """Locate the latest task ID for one requester in the app."""
-        return f"{self._key_prefix}_latest:{{{tenant_id}}}:{app_id}:{requested_by}"
+        return f"{_task_key_prefix(self._export_kind)}_latest:{{{tenant_id}}}:{app_id}:{requested_by}"
 
     def _execution_keys(self, task: LogExportTask[FiltersT]) -> tuple[str, str, str, str]:
         """Locate task state and concurrency keys in the same cluster slot."""
@@ -329,7 +361,7 @@ class RedisLogExportTasks[FiltersT]:
         ]
         with _translate_transient_redis_errors():
             claim = self._redis.register_script(_CLAIM_LOG_EXPORT_TASK)
-            result = claim(keys=(key, lease, active, queue, latest, f"{key}:email"), args=args)
+            result = claim(keys=(key, lease, active, queue, latest, log_export_email_key(key)), args=args)
         if result == -1:
             raise LogExportLeaseBusyError("The log export claim is busy or has changed.")
         return updated if result else None
@@ -375,7 +407,9 @@ class RedisLogExportTasks[FiltersT]:
         latest_key = self._latest_key(tenant_id=task.tenant_id, app_id=task.app_id, requested_by=task.requested_by)
         with _translate_transient_redis_errors():
             finish = self._redis.register_script(_FINISH_LOG_EXPORT_TASK)
-            result = finish(keys=(task_key, lease_key, active_key, latest_key, f"{task_key}:email", queue), args=args)
+            result = finish(
+                keys=(task_key, lease_key, active_key, latest_key, log_export_email_key(task_key), queue), args=args
+            )
         if result == 2:
             return self.get(tenant_id=task.tenant_id, app_id=task.app_id, task_id=task.task_id)
         return updated if result else None

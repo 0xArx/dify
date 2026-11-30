@@ -24,25 +24,28 @@ from redis.exceptions import (
 
 from graphon.enums import WorkflowExecutionStatus
 from machinery.context import RequestContext
-from services.entities.conversation_entities import ConsoleLogIdentitySource
+from services.entities.log_identity import ConsoleLogIdentitySource
 from services.retention import log_export_task
-from services.retention.log_export_adapters import (
+from services.retention.log_export_csv import CsvRowProgress, write_log_export_csv
+from services.retention.log_export_notification import (
     _LOG_EXPORT_NOTIFICATION_COPY,
     _log_export_notice_markdown,
-    store_log_export_csv,
+    log_export_download_url,
 )
-from services.retention.log_export_csv import CsvRowProgress, write_log_export_csv
+from services.retention.log_export_storage import store_log_export_csv
 from services.retention.log_export_task import (
     LogExportIdentityLabel,
+    LogExportKind,
     LogExportLeaseBusyError,
     LogExportProgress,
     LogExportStage,
     LogExportStatus,
     LogExportTask,
     LogExportTaskStore,
+    WorkflowLogExportTask,
 )
 from services.retention.log_export_task_cache import RedisLogExportTasks
-from services.retention.workflow_run.log_export_service import WorkflowLogExportFilters, WorkflowLogExportTask
+from services.workflow_app_log_contracts import WorkflowLogExportFilters
 from tests.helpers.unit.log_export_fixtures import LogExportRedisIo, LogExportStorageIo
 
 
@@ -77,7 +80,7 @@ def test_worker_records_total_rows_before_upload(
 ) -> None:
     """Expose the exact row count during upload and keep it on the completed task."""
     tasks = RedisLogExportTasks(
-        redis=log_export_redis.client, task_type=LogExportTask[str], key_prefix="conversation_log_export"
+        redis=log_export_redis.client, task_type=LogExportTask[str], export_kind=LogExportKind.CONVERSATION
     )
     task = LogExportTask[str].pending(tenant_id="tenant", app_id="app", requested_by="owner", filters="all")
     tasks.save(task)
@@ -111,6 +114,31 @@ def test_worker_records_total_rows_before_upload(
         is None
     )
     log_export_storage.save_from_path.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("console_url", "export_kind", "expected"),
+    [
+        ("", LogExportKind.CONVERSATION, "/log-exports/tenant/conversation/app/task"),
+        (
+            "https://console.example.test/",
+            LogExportKind.WORKFLOW,
+            "https://console.example.test/log-exports/tenant/workflow/app/task",
+        ),
+        (
+            "https://console.example.test",
+            LogExportKind.AGENT,
+            "https://console.example.test/log-exports/tenant/agent/app/task",
+        ),
+    ],
+)
+def test_log_export_download_url_preserves_the_workspace_and_export_target(
+    console_url: str, export_kind: LogExportKind, expected: str
+) -> None:
+    assert (
+        log_export_download_url(console_url, tenant_id="tenant", app_id="app", task_id="task", export_kind=export_kind)
+        == expected
+    )
 
 
 def test_notification_markdown_formats_workflow_filters_as_literal_text() -> None:
@@ -178,7 +206,7 @@ def test_final_renewal_error_respects_retry_policy(
 ) -> None:
     """Keep temporary failures reclaimable and preserve permanent Redis errors."""
     tasks = RedisLogExportTasks(
-        redis=log_export_redis.client, task_type=LogExportTask[str], key_prefix="conversation_log_export"
+        redis=log_export_redis.client, task_type=LogExportTask[str], export_kind=LogExportKind.CONVERSATION
     )
     task = LogExportTask[str].pending(tenant_id="tenant", app_id="app", requested_by="owner", filters="all")
     tasks.save(task)
@@ -206,7 +234,7 @@ def test_failure_recording_error_preserves_permanent_renewal_error(
 ) -> None:
     """Keep the renewal error when Redis also refuses to record the failure."""
     tasks = RedisLogExportTasks(
-        redis=log_export_redis.client, task_type=LogExportTask[str], key_prefix="conversation_log_export"
+        redis=log_export_redis.client, task_type=LogExportTask[str], export_kind=LogExportKind.CONVERSATION
     )
     task = LogExportTask[str].pending(tenant_id="tenant", app_id="app", requested_by="owner", filters="all")
     tasks.save(task)
@@ -228,7 +256,7 @@ def test_storage_failure_retries_when_recording_failed_hits_transient_redis_erro
 ) -> None:
     """Surface the retryable state write error after an upload failure."""
     tasks = RedisLogExportTasks(
-        redis=log_export_redis.client, task_type=LogExportTask[str], key_prefix="conversation_log_export"
+        redis=log_export_redis.client, task_type=LogExportTask[str], export_kind=LogExportKind.CONVERSATION
     )
     task = LogExportTask[str].pending(tenant_id="tenant", app_id="app", requested_by="owner", filters="all")
     tasks.save(task)
@@ -252,7 +280,7 @@ def test_storage_failure_retries_when_recording_failed_hits_transient_redis_erro
 def test_dispatch_failure_leaves_pending_export_available_for_recovery(log_export_redis: LogExportRedisIo) -> None:
     """Persist the task before attempting delivery so recovery can republish after a broker error."""
     tasks = RedisLogExportTasks(
-        redis=log_export_redis.client, task_type=LogExportTask[str], key_prefix="conversation_log_export"
+        redis=log_export_redis.client, task_type=LogExportTask[str], export_kind=LogExportKind.CONVERSATION
     )
     task = LogExportTask[str].pending(tenant_id="tenant", app_id="app", requested_by="owner", filters="all")
     dispatch_error = RuntimeError("Broker unavailable")
@@ -272,7 +300,7 @@ def test_dispatch_failure_leaves_pending_export_available_for_recovery(log_expor
 def test_create_dispatches_only_the_head_export_in_a_workspace(log_export_redis: LogExportRedisIo) -> None:
     """Put later submissions in the workspace queue without publishing them to the broker."""
     tasks = RedisLogExportTasks(
-        redis=log_export_redis.client, task_type=LogExportTask[str], key_prefix="conversation_log_export"
+        redis=log_export_redis.client, task_type=LogExportTask[str], export_kind=LogExportKind.CONVERSATION
     )
     first = LogExportTask[str].pending(tenant_id="tenant", app_id="app", requested_by="owner", filters="all")
     waiting = LogExportTask[str].pending(tenant_id="tenant", app_id="other", requested_by="owner", filters="all")

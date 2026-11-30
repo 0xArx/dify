@@ -2,12 +2,15 @@ import type {
   GetAppsByAppIdWorkflowAppLogsData,
   WorkflowAppLogPartialResponse,
 } from '@dify/contracts/api/console/apps/types.gen'
-import type { CloudSandboxPlanState } from '@/features/log-export/cloud-sandbox-retention'
-import type { LogIdentity } from '@/features/log-export/log-identity'
-import type { LogCustomDateRange } from '@/features/log-export/log-time-range'
+import type { LogIdentity } from '@/features/logs/filters/log-identity'
+import type {
+  CloudSandboxPlanState,
+  LogCustomDateRange,
+} from '@/features/logs/filters/log-time-range'
 import { useTranslation } from 'react-i18next'
-import { identityKey, logIdentityFilters } from '@/features/log-export/log-identity'
-import { logDateRange, useLogTimeFilterOptions } from '../log/log-filters'
+import { identityKey, logIdentityFilters } from '@/features/logs/filters/log-identity'
+import { logDateRange } from '@/features/logs/filters/log-time-range'
+import { useLogTimeFilterOptions } from '@/features/logs/filters/log-time-range-options'
 
 type WorkflowLogStatus = NonNullable<GetAppsByAppIdWorkflowAppLogsData['query']>['status']
 
@@ -53,11 +56,9 @@ export function toWorkflowLogFilters(
     ...(status && status !== 'all' ? { status } : {}),
     ...(keyword ? { keyword } : {}),
     ...(range && {
-      created_at__after: range.start.format('YYYY-MM-DDTHH:mm:ssZ'),
-      // The inclusive custom bound covers the final microsecond of the selected day.
-      created_at__before: range.end.format(
-        period === 'custom' ? 'YYYY-MM-DDTHH:mm:ss.SSS[999]Z' : 'YYYY-MM-DDTHH:mm:ssZ',
-      ),
+      created_at__after: range.start.utc().format('YYYY-MM-DDTHH:mm:ss[Z]'),
+      // The inclusive upper bound covers the final microsecond of the selected day.
+      created_at__before: range.end.utc().format('YYYY-MM-DDTHH:mm:ss.SSS[999Z]'),
     }),
     ...logIdentityFilters(identities),
   }

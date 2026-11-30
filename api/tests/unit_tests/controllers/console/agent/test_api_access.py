@@ -24,7 +24,7 @@ from werkzeug.test import TestResponse
 from yarl import URL
 
 from constants import COOKIE_NAME_ACCESS_TOKEN, HEADER_NAME_CSRF_TOKEN
-from controllers.console.agent import roster as roster_controller
+from controllers.console.agent import log_export as log_export_controller
 from controllers.console.agent.api_access import AgentApiAccessApi, AgentApiStatusApi
 from controllers.console.agent.build_session import (
     AgentBuildDraftApi,
@@ -49,17 +49,19 @@ from controllers.console.agent.composer import (
     WorkflowAgentComposerSaveToRosterApi,
     WorkflowAgentComposerValidateApi,
 )
-from controllers.console.agent.roster import (
-    AgentAppApi,
-    AgentAppCopyApi,
-    AgentAppListApi,
-    AgentInviteOptionsApi,
+from controllers.console.agent.log_export import (
     AgentLogExportApi,
     AgentLogExportCancelApi,
     AgentLogExportFileApi,
     AgentLogExportLatestApi,
     AgentLogExportPreviewApi,
     AgentLogExportTaskApi,
+)
+from controllers.console.agent.roster import (
+    AgentAppApi,
+    AgentAppCopyApi,
+    AgentAppListApi,
+    AgentInviteOptionsApi,
     AgentLogIdentityOptionsApi,
     AgentLogMessagesApi,
     AgentLogsApi,
@@ -146,8 +148,7 @@ from services.enterprise.enterprise_service import EnterpriseService
 from services.entities.app_entities import AppEvent
 from services.evaluation_service import EvaluationService
 from services.feature_service import FeatureService
-from services.retention.agent.log_export_service import AgentLogExportTask
-from services.retention.log_export_task import LogExportStatus
+from services.retention.log_export_task import AgentLogExportTask, LogExportStatus
 from tasks.log_export_tasks import prepare_log_export_task
 from tests.helpers.unit.config_override import config_overrides_context
 from tests.helpers.unit.log_export_fixtures import LogExportRedisIo, LogExportStorageIo
@@ -448,7 +449,7 @@ def test_log_export_preview_is_scoped_and_requires_export_entitlement(
     response = harness.client.get(f"/console/api/agent/{foreign_id}/log-exports/preview", headers=harness.headers)
     assert response.status_code == HTTPStatus.NOT_FOUND
 
-    monkeypatch.setattr(roster_controller, "is_cloud_edition_billing_paid_plan", lambda _tenant_id: False)
+    monkeypatch.setattr(log_export_controller, "is_cloud_edition_billing_paid_plan", lambda _tenant_id: False)
     with config_overrides_context(DEPLOYMENT_EDITION=DeploymentEdition.CLOUD):
         response = harness.client.get(path, headers=harness.headers)
         create = harness.client.post(path.removesuffix("/preview"), headers=harness.headers, json={})
@@ -740,9 +741,8 @@ def test_agent_log_export_file_downloads_from_a_browser_session(
     task_key = f"agent_log_export:{{{harness.tenant_id}}}:{agent_id}:{task.task_id}"
     cache = harness.redis.cache
     cache[task_key] = task.model_dump_json()
-    monkeypatch.setattr(roster_controller, "is_cloud_edition_billing_paid_plan", lambda _tenant_id: True)
+    monkeypatch.setattr(log_export_controller, "is_cloud_edition_billing_paid_plan", lambda _tenant_id: True)
     storage = log_export_storage
-    storage.exists.return_value = True
     url = "https://storage.example.test/agent-logs.csv?signature=signed"
     storage.generate_presigned_url.return_value = url
     payload = b"\xef\xbb\xbfagent_id,message_id\r\nagent,message\r\n"
@@ -761,7 +761,7 @@ def test_agent_log_export_file_downloads_from_a_browser_session(
             HTTPStatus.CONFLICT,
             "agent_log_export_task_not_ready",
         )
-        storage.exists.assert_not_called()
+        storage.generate_presigned_url.assert_not_called()
         storage.load.assert_not_called()
 
         storage_key = f"agent-log-exports/{harness.tenant_id}/{agent_id}/{task.task_id}.csv"
@@ -795,13 +795,13 @@ def test_agent_log_export_file_downloads_from_a_browser_session(
                 storage.load.assert_called_once_with(storage_key, stream=True)
                 storage.generate_presigned_url.assert_not_called()
 
-        storage.exists.return_value = False
-        storage.load.side_effect = FileNotFoundError
-        missing = browser.get(path)
-        assert (missing.status_code, missing.get_json()["code"]) == (
-            HTTPStatus.NOT_FOUND,
-            "agent_log_export_file_not_found",
-        )
+        if edition == DeploymentEdition.COMMUNITY:
+            storage.load.side_effect = FileNotFoundError
+            missing = browser.get(path)
+            assert (missing.status_code, missing.get_json()["code"]) == (
+                HTTPStatus.NOT_FOUND,
+                "agent_log_export_file_not_found",
+            )
 
 
 def test_unpublished_stored_enabled_state_is_hidden_and_can_be_disabled(harness: Harness) -> None:

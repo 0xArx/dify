@@ -8,9 +8,9 @@ from core.plugin.plugin_service import PluginService
 from graphon.enums import WorkflowExecutionStatus
 from machinery.context import RequestContext
 from models.enums import AppTriggerType
-from services.entities.conversation_entities import ConsoleLogIdentity
-from services.retention.workflow_run.log_export_service import WorkflowLogExportFilters, WorkflowLogExportScope
+from services.entities.log_identity import ConsoleLogIdentity
 from services.workflow.entities import TriggerMetadata
+from services.workflow_app_log_contracts import WorkflowLogExportFilters, WorkflowLogScope
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,23 +81,21 @@ class WorkflowLogExportRow:
 
 
 class WorkflowAppLogQuery(Protocol):
-    def get_log_export_scope(self, context: RequestContext, app_id: str) -> WorkflowLogExportScope:
+    def get_log_scope(self, context: RequestContext, app_id: str) -> WorkflowLogScope:
         """Resolve a normal Workflow app in the admitted caller's workspace or raise if unavailable."""
         ...
 
-    def count_log_export_rows(self, *, scope: WorkflowLogExportScope, filters: WorkflowLogExportFilters) -> int | None:
+    def count_log_export_rows(self, *, scope: WorkflowLogScope, filters: WorkflowLogExportFilters) -> int | None:
         """Count distinct live runs matching the filters, returning None if the count times out."""
         ...
 
     def iter_log_export_rows(
-        self, *, scope: WorkflowLogExportScope, filters: WorkflowLogExportFilters
+        self, *, scope: WorkflowLogScope, filters: WorkflowLogExportFilters
     ) -> Iterable[WorkflowLogExportRow]:
         """Yield the app's matching runs, one per row, releasing the session between batches."""
         ...
 
-    def search_log_export_identities(
-        self, *, scope: WorkflowLogExportScope, keyword: str
-    ) -> tuple[ConsoleLogIdentity, ...]:
+    def search_log_identities(self, *, scope: WorkflowLogScope, keyword: str) -> tuple[ConsoleLogIdentity, ...]:
         """Find a bounded set of identities with matching labels or IDs and live logs in the app."""
         ...
 
@@ -128,25 +126,23 @@ class WorkflowAppLogQueryService:
     ) -> None:
         self._logs = logs
 
-    def get_log_export_scope(self, context: RequestContext, app_id: str) -> WorkflowLogExportScope:
-        """Resolve an admitted caller's Workflow app for export."""
-        return self._logs.get_log_export_scope(context, app_id)
+    def get_log_scope(self, context: RequestContext, app_id: str) -> WorkflowLogScope:
+        """Resolve an admitted caller's Workflow app for log queries."""
+        return self._logs.get_log_scope(context, app_id)
 
-    def count_log_export_rows(self, *, scope: WorkflowLogExportScope, filters: WorkflowLogExportFilters) -> int | None:
+    def count_log_export_rows(self, *, scope: WorkflowLogScope, filters: WorkflowLogExportFilters) -> int | None:
         """Preview one row per live run in the admitted app, or return None on timeout."""
         return self._logs.count_log_export_rows(scope=scope, filters=filters)
 
     def iter_log_export_rows(
-        self, *, scope: WorkflowLogExportScope, filters: WorkflowLogExportFilters
+        self, *, scope: WorkflowLogScope, filters: WorkflowLogExportFilters
     ) -> Iterable[WorkflowLogExportRow]:
         """Read CSV rows from the admitted app's runs using the preview filters."""
         return self._logs.iter_log_export_rows(scope=scope, filters=filters)
 
-    def search_log_export_identities(
-        self, *, scope: WorkflowLogExportScope, keyword: str
-    ) -> tuple[ConsoleLogIdentity, ...]:
+    def search_log_identities(self, *, scope: WorkflowLogScope, keyword: str) -> tuple[ConsoleLogIdentity, ...]:
         """Search the admitted app's live Logs identities using a validated nonblank keyword."""
-        return self._logs.search_log_export_identities(scope=scope, keyword=keyword)
+        return self._logs.search_log_identities(scope=scope, keyword=keyword)
 
     def list_logs(
         self,

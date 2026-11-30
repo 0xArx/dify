@@ -160,6 +160,7 @@ def _register_controllers() -> tuple[ModuleType, ...]:
     )
     from .agent import api_access as agent_api_access
     from .agent import composer as agent_composer
+    from .agent import log_export as agent_log_export
     from .agent import roster as agent_roster
     from .agent import tracing as agent_tracing
     from .agent import tracing_runs as agent_tracing_runs
@@ -177,6 +178,7 @@ def _register_controllers() -> tuple[ModuleType, ...]:
         audio,
         completion,
         conversation,
+        conversation_log_export,
         conversation_variables,
         generator,
         mcp_server,
@@ -190,6 +192,7 @@ def _register_controllers() -> tuple[ModuleType, ...]:
         workflow_comment,
         workflow_draft_variable,
         workflow_human_input_v2,
+        workflow_log_export,
         workflow_node_output_inspector,
         workflow_run,
         workflow_statistic,
@@ -292,6 +295,7 @@ def _register_controllers() -> tuple[ModuleType, ...]:
         workflow_run_archive,
         agent_api_access,
         agent_composer,
+        agent_log_export,
         agent_roster,
         agent_tracing,
         agent_tracing_runs,
@@ -306,6 +310,7 @@ def _register_controllers() -> tuple[ModuleType, ...]:
         audio,
         completion,
         conversation,
+        conversation_log_export,
         conversation_variables,
         generator,
         mcp_server,
@@ -319,6 +324,7 @@ def _register_controllers() -> tuple[ModuleType, ...]:
         workflow_comment,
         workflow_draft_variable,
         workflow_human_input_v2,
+        workflow_log_export,
         workflow_node_output_inspector,
         workflow_run,
         workflow_statistic,
@@ -400,6 +406,7 @@ def _register_controllers() -> tuple[ModuleType, ...]:
     workflow_run_archive,
     agent_api_access,
     agent_composer,
+    agent_log_export,
     agent_roster,
     agent_tracing,
     agent_tracing_runs,
@@ -414,6 +421,7 @@ def _register_controllers() -> tuple[ModuleType, ...]:
     audio,
     completion,
     conversation,
+    conversation_log_export,
     conversation_variables,
     generator,
     mcp_server,
@@ -427,6 +435,7 @@ def _register_controllers() -> tuple[ModuleType, ...]:
     workflow_comment,
     workflow_draft_variable,
     workflow_human_input_v2,
+    workflow_log_export,
     workflow_node_output_inspector,
     workflow_run,
     workflow_statistic,
@@ -500,6 +509,7 @@ __all__ = [
     "agent_app_sandbox",
     "agent_composer",
     "agent_config_inspector",
+    "agent_log_export",
     "agent_providers",
     "agent_roster",
     "agent_tracing",
@@ -516,6 +526,7 @@ __all__ = [
     "compliance",
     "console_ns",
     "conversation",
+    "conversation_log_export",
     "conversation_variables",
     "data_source",
     "data_source_bearer_auth",
@@ -591,6 +602,7 @@ __all__ = [
     "workflow_comment",
     "workflow_draft_variable",
     "workflow_human_input_v2",
+    "workflow_log_export",
     "workflow_node_output_inspector",
     "workflow_run",
     "workflow_run_archive",

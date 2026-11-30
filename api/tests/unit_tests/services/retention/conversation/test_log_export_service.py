@@ -29,42 +29,53 @@ from models.enums import (
 )
 from models.model import AppMode, EndUser, MessageFeedback
 from models.workflow import WorkflowRun, WorkflowType
-from repositories import conversation_repository
+from repositories import conversation_repository, log_export_queries
 from repositories.conversation_repository import ConversationRepository
 from services.entities.conversation_entities import ConsoleConversationLogFilters, ConsoleConversationScope
-from services.retention import log_export_adapters
-from services.retention.conversation.log_export_service import (
-    ConversationLogExportService,
+from services.retention.conversation.log_export_csv import ConversationLogCsvWriter
+from services.retention.log_export_storage import open_log_export_csv, store_log_export_csv
+from services.retention.log_export_task import (
     ConversationLogExportTask,
+    LogExportKind,
+    LogExportLeaseBusyError,
+    LogExportTaskService,
 )
-from services.retention.log_export_task import LogExportLeaseBusyError
 from services.retention.log_export_task_cache import RedisLogExportTasks
+from tasks.log_export_tasks import dispatch_log_export_head
 from tests.helpers.unit.log_export_fixtures import LogExportRedisIo, LogExportStorageIo
 from tests.helpers.unit.model_factories import make_account, make_app, make_conversation, make_message
 
 _RECOVERY_CANCELLED = "canceling statement due to conflict with recovery"
 _RECOVERY_TERMINATED = "terminating connection due to conflict with recovery"
+_CONNECTION_RESET = "connection reset by peer"
 _MESSAGE_PAGE_QUERY = "FROM messages JOIN conversations"
 
 
 @pytest.fixture
-def export(
-    sqlite_session_factory: sessionmaker[Session], log_export_redis: LogExportRedisIo
-) -> ConversationLogExportService:
-    return ConversationLogExportService(
-        conversations=ConversationRepository(session_factory=sqlite_session_factory),
+def export(sqlite_session_factory: sessionmaker[Session]) -> ConversationLogCsvWriter:
+    return ConversationLogCsvWriter(logs=ConversationRepository(session_factory=sqlite_session_factory))
+
+
+@pytest.fixture
+def task_service(
+    export: ConversationLogCsvWriter, log_export_redis: LogExportRedisIo
+) -> LogExportTaskService[ConsoleConversationLogFilters]:
+    return LogExportTaskService(
+        task_type=ConversationLogExportTask,
+        storage_prefix="conversation-log-exports",
+        write_csv=export.write_csv,
         tasks=RedisLogExportTasks(
-            redis=log_export_redis.client, task_type=ConversationLogExportTask, key_prefix="conversation_log_export"
+            redis=log_export_redis.client, task_type=ConversationLogExportTask, export_kind=LogExportKind.CONVERSATION
         ),
-        dispatch=partial(log_export_adapters.dispatch_log_export_head, redis=log_export_redis.client),
-        store_csv=log_export_adapters.store_log_export_csv,
-        open_csv=log_export_adapters.open_log_export_csv,
+        dispatch=partial(dispatch_log_export_head, redis=log_export_redis.client),
+        store_csv=store_log_export_csv,
+        open_csv=open_log_export_csv,
     )
 
 
 def test_completion_csv_writes_saved_inputs_and_counts_each_generation_once(
     sqlite_session_factory: sessionmaker[Session],
-    export: ConversationLogExportService,
+    export: ConversationLogCsvWriter,
 ) -> None:
     """Keep variable values and legacy prompts while matching the export row preview."""
     account = make_account(timezone="UTC")
@@ -99,7 +110,7 @@ def test_completion_csv_writes_saved_inputs_and_counts_each_generation_once(
         keyword="result", start=None, end=None, annotation_status="all", sort_by="-created_at"
     )
     repository = ConversationRepository(session_factory=sqlite_session_factory)
-    scope = export.get_scope(context, app.id)
+    scope = repository.get_console_log_export_scope(context, app.id)
     counts = repository.get_console_log_export_counts(scope=scope, filters=filters)
     assert counts is not None
     assert (counts.conversation_count, counts.message_count) == (1, 2)
@@ -132,7 +143,7 @@ def test_completion_csv_writes_saved_inputs_and_counts_each_generation_once(
 
 @pytest.mark.parametrize("mode", [AppMode.CHAT, AppMode.AGENT_CHAT])
 def test_chat_csv_header_includes_conversation_and_message_ids_on_an_empty_export(
-    sqlite_session_factory: sessionmaker[Session], mode: AppMode, export: ConversationLogExportService
+    sqlite_session_factory: sessionmaker[Session], mode: AppMode, export: ConversationLogCsvWriter
 ) -> None:
     account = make_account(timezone="UTC")
     app = make_app(mode=mode)
@@ -154,7 +165,7 @@ def test_chat_csv_header_includes_conversation_and_message_ids_on_an_empty_expor
 def test_prepare_export_records_only_claimed_work(
     outcome: str,
     sqlite_session_factory: sessionmaker[Session],
-    export: ConversationLogExportService,
+    task_service: LogExportTaskService[ConsoleConversationLogFilters],
     log_export_redis: LogExportRedisIo,
     log_export_storage: LogExportStorageIo,
 ) -> None:
@@ -172,13 +183,13 @@ def test_prepare_export_records_only_claimed_work(
         ),
     )
     store = RedisLogExportTasks(
-        redis=log_export_redis.client, task_type=ConversationLogExportTask, key_prefix="conversation_log_export"
+        redis=log_export_redis.client, task_type=ConversationLogExportTask, export_kind=LogExportKind.CONVERSATION
     )
     store.save(task)
     if outcome == "busy":
         assert store.claim(task) is not None
         with pytest.raises(LogExportLeaseBusyError):
-            export.prepare_task(tenant_id=task.tenant_id, app_id=task.app_id, task_id=task.task_id)
+            task_service.prepare_task(tenant_id=task.tenant_id, app_id=task.app_id, task_id=task.task_id)
         log_export_storage.save_from_path.assert_not_called()
         return
     if outcome == "failed":
@@ -186,9 +197,9 @@ def test_prepare_export_records_only_claimed_work(
 
     if outcome == "failed":
         with pytest.raises(OSError, match="upload failed"):
-            export.prepare_task(tenant_id=task.tenant_id, app_id=task.app_id, task_id=task.task_id)
+            task_service.prepare_task(tenant_id=task.tenant_id, app_id=task.app_id, task_id=task.task_id)
     else:
-        export.prepare_task(tenant_id=task.tenant_id, app_id=task.app_id, task_id=task.task_id)
+        task_service.prepare_task(tenant_id=task.tenant_id, app_id=task.app_id, task_id=task.task_id)
 
     storage_key = f"conversation-log-exports/{task.tenant_id}/{task.app_id}/{task.task_id}/1.csv"
     assert log_export_storage.save_from_path.call_args.args[0] == storage_key
@@ -196,7 +207,7 @@ def test_prepare_export_records_only_claimed_work(
     assert current is not None
     assert current.status == outcome
     assert current.storage_key == (storage_key if outcome == "ready" else None)
-    export.prepare_task(tenant_id=task.tenant_id, app_id=task.app_id, task_id=task.task_id)
+    task_service.prepare_task(tenant_id=task.tenant_id, app_id=task.app_id, task_id=task.task_id)
     log_export_storage.save_from_path.assert_called_once()
 
 
@@ -204,7 +215,7 @@ def test_console_log_csv_exports_all_turns_of_matching_conversations_in_batches(
     sqlite_session_factory: sessionmaker[Session],
     sqlite_engine: Engine,
     monkeypatch: pytest.MonkeyPatch,
-    export: ConversationLogExportService,
+    export: ConversationLogCsvWriter,
 ) -> None:
     """Check that CSV uses the Console filters and yields each message once across batch boundaries."""
     monkeypatch.setattr(conversation_repository, "_LOG_EXPORT_BATCH_SIZE", 1)
@@ -432,26 +443,29 @@ def paged_chatflow(
 
 
 @pytest.mark.parametrize(
-    ("query", "message", "sqlstate", "fail_rollback", "rows_before_retry"),
+    ("query", "message", "sqlstate", "confirmed_standby", "fail_rollback", "rows_before_retry"),
     [
-        ("SELECT conversations.created_at", _RECOVERY_CANCELLED, "40001", False, 2),
-        (_MESSAGE_PAGE_QUERY, _RECOVERY_TERMINATED, None, False, 1),
-        ("FROM messages LEFT OUTER JOIN workflow_runs", _RECOVERY_CANCELLED, "40001", True, 2),
+        ("SELECT conversations.created_at", _RECOVERY_CANCELLED, "40001", False, False, 2),
+        (_MESSAGE_PAGE_QUERY, _RECOVERY_TERMINATED, None, False, False, 1),
+        ("FROM messages LEFT OUTER JOIN workflow_runs", _RECOVERY_CANCELLED, "40001", False, True, 2),
+        ("SELECT conversations.created_at", _CONNECTION_RESET, None, True, False, 2),
+        (_MESSAGE_PAGE_QUERY, _CONNECTION_RESET, None, True, False, 1),
     ],
-    ids=("conversation-page", "message-page", "status-and-rollback"),
+    ids=("conversation-page", "message-page", "status-and-rollback", "conversation-reset", "message-reset"),
 )
 def test_chatflow_csv_retries_the_failed_page_without_rewriting_rows(
     query: str,
     message: str,
     sqlstate: str | None,
+    confirmed_standby: bool,
     fail_rollback: bool,
     rows_before_retry: int,
     paged_chatflow: tuple[ConsoleConversationScope, ConsoleConversationLogFilters],
-    export: ConversationLogExportService,
+    export: ConversationLogCsvWriter,
     sqlite_engine: Engine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Replay the same bound query after a recovery conflict, keeping existing CSV rows intact."""
+    """Replay the same bound query on a fresh connection, keeping existing CSV rows intact."""
     scope, filters = paged_chatflow
     baseline = StringIO(newline="")
     output = StringIO(newline="")
@@ -461,6 +475,7 @@ def test_chatflow_csv_retries_the_failed_page_without_rewriting_rows(
 
     progress: list[int] = []
     attempts: list[tuple[str, tuple[object, ...], int]] = []
+    attempt_connections: list[object] = []
     rollback_failed = False
     connections_held_during_retry: list[int] = []
     pool = sqlite_engine.pool
@@ -470,7 +485,7 @@ def test_chatflow_csv_retries_the_failed_page_without_rewriting_rows(
         connections_held_during_retry.append(pool.checkedout())
 
     def interrupt_page(
-        _connection: Connection,
+        connection: Connection,
         _cursor: object,
         statement: str,
         parameters: tuple[object, ...],
@@ -479,6 +494,7 @@ def test_chatflow_csv_retries_the_failed_page_without_rewriting_rows(
     ) -> None:
         if query in statement:
             attempts.append((statement, parameters, len(progress)))
+            attempt_connections.append(connection.connection.dbapi_connection)
             if len(attempts) == 2:
                 error: PostgresOperationalError
                 if sqlstate is None:
@@ -495,7 +511,8 @@ def test_chatflow_csv_retries_the_failed_page_without_rewriting_rows(
             rollback_failed = True
             raise InterfaceError(None, None, PostgresInterfaceError("rollback failed"))
 
-    monkeypatch.setattr(conversation_repository, "sleep", record_sleep)
+    monkeypatch.setattr(log_export_queries, "_log_export_requires_standby", lambda _session: confirmed_standby)
+    monkeypatch.setattr(log_export_queries, "sleep", record_sleep)
     event.listen(sqlite_engine, "before_cursor_execute", interrupt_page)
     event.listen(sqlite_engine, "rollback", interrupt_rollback)
     try:
@@ -507,6 +524,7 @@ def test_chatflow_csv_retries_the_failed_page_without_rewriting_rows(
     assert connections_held_during_retry == [0]
     assert rollback_failed is fail_rollback
     assert attempts[1] == attempts[2]
+    assert attempt_connections[1] is not attempt_connections[2]
     _, _, written_rows = attempts[1]
     assert written_rows == rows_before_retry
     assert progress == [1, 2, 3]
@@ -514,22 +532,42 @@ def test_chatflow_csv_retries_the_failed_page_without_rewriting_rows(
 
 
 @pytest.mark.parametrize(
-    ("error_type", "message", "sqlstate", "expected_attempts"),
+    ("error_type", "message", "sqlstate", "connection_invalidated", "confirmed_standby", "expected_attempts"),
     [
-        (postgres_errors.SerializationFailure, _RECOVERY_CANCELLED, "40001", 4),
-        (postgres_errors.SerializationFailure, "could not serialize access due to concurrent update", "40001", 1),
-        (postgres_errors.QueryCanceled, "canceling statement due to statement timeout", "57014", 1),
-        (postgres_errors.DatabaseDropped, _RECOVERY_TERMINATED, "57P04", 1),
+        (postgres_errors.SerializationFailure, _RECOVERY_CANCELLED, "40001", False, False, 4),
+        (
+            postgres_errors.SerializationFailure,
+            "could not serialize access due to concurrent update",
+            "40001",
+            False,
+            False,
+            1,
+        ),
+        (postgres_errors.QueryCanceled, "canceling statement due to statement timeout", "57014", False, False, 1),
+        (postgres_errors.DatabaseDropped, _RECOVERY_TERMINATED, "57P04", True, False, 1),
+        (PostgresOperationalError, _CONNECTION_RESET, None, True, False, 1),
+        (PostgresOperationalError, _CONNECTION_RESET, None, False, True, 1),
+        (PostgresOperationalError, _CONNECTION_RESET, None, True, True, 4),
     ],
-    ids=("recovery-budget-exhausted", "ordinary-serialization-failure", "statement-timeout", "database-dropped"),
+    ids=(
+        "recovery-budget-exhausted",
+        "ordinary-serialization-failure",
+        "statement-timeout",
+        "database-dropped",
+        "standby-unconfirmed",
+        "connection-not-invalidated",
+        "reset-budget-exhausted",
+    ),
 )
 def test_chatflow_csv_propagates_unretryable_or_exhausted_page_errors(
     error_type: type[PostgresOperationalError],
     message: str,
-    sqlstate: str,
+    sqlstate: str | None,
+    connection_invalidated: bool,
+    confirmed_standby: bool,
     expected_attempts: int,
     paged_chatflow: tuple[ConsoleConversationScope, ConsoleConversationLogFilters],
-    export: ConversationLogExportService,
+    export: ConversationLogCsvWriter,
     sqlite_engine: Engine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -548,12 +586,14 @@ def test_chatflow_csv_propagates_unretryable_or_exhausted_page_errors(
     ) -> None:
         if _MESSAGE_PAGE_QUERY in statement:
             error = error_type(message)
-            error.__setstate__({"pgcode": sqlstate})
-            wrapped = OperationalError(statement, parameters, error, connection_invalidated=sqlstate == "57P04")
+            if sqlstate is not None:
+                error.__setstate__({"pgcode": sqlstate})
+            wrapped = OperationalError(statement, parameters, error, connection_invalidated=connection_invalidated)
             errors.append(wrapped)
             raise wrapped
 
-    monkeypatch.setattr(conversation_repository, "sleep", retry_delays.append)
+    monkeypatch.setattr(log_export_queries, "_log_export_requires_standby", lambda _session: confirmed_standby)
+    monkeypatch.setattr(log_export_queries, "sleep", retry_delays.append)
     event.listen(sqlite_engine, "before_cursor_execute", interrupt_page)
     try:
         with pytest.raises(OperationalError, match=message) as failure:

@@ -9,10 +9,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from enum import Enum
+from functools import partial
 from itertools import batched
 from tempfile import TemporaryFile
-from typing import Any
-from uuid import UUID
+from typing import Any, TextIO
 
 import sqlalchemy as sa
 from sqlalchemy import Select, and_, func, or_, select
@@ -27,7 +27,7 @@ from libs.datetime_utils import parse_time_range
 from libs.helper import convert_datetime_to_date, escape_like_pattern, to_timestamp
 from machinery.context import RequestContext
 from models.account import Account
-from models.agent import Agent, AgentScope, WorkflowAgentNodeBinding
+from models.agent import Agent, WorkflowAgentNodeBinding
 from models.enums import CreatorUserRole, FeedbackFromSource, FeedbackRating, MessageStatus
 from models.model import App, Conversation, EndUser, Message, MessageAgentThought, MessageFeedback
 from models.workflow import (
@@ -38,11 +38,11 @@ from models.workflow import (
     WorkflowType,
 )
 from repositories.agent.agent_runtime_app import (
-    find_runtime_app,
-    find_runtime_resolvable_agent,
+    find_existing_agent_runtime_app,
     resolve_agent_runtime_app,
 )
-from repositories.log_export_count import execute_log_export_count
+from repositories.log_export_queries import execute_log_export_count, read_log_export_with_retry
+from repositories.log_identity_queries import search_log_identities
 from repositories.message_projection import snapshot_agent_thought
 from services.agent.observability_contracts import (
     AgentLogExportCounts,
@@ -55,10 +55,9 @@ from services.agent.observability_contracts import (
     AgentStatisticsQuery,
     normalize_agent_log_export_source,
 )
-from services.entities.conversation_entities import ConsoleLogIdentity, ConsoleLogIdentitySource
+from services.entities.log_identity import ConsoleLogIdentity
 from services.entities.message_entities import MessageAgentThoughtRecord
 
-_LOG_IDENTITY_SEARCH_LIMIT = 20
 _LOG_EXPORT_BATCH_SIZE = 100
 _WORKFLOW_END_USER_ROLES = (CreatorUserRole.END_USER, "end-user")
 
@@ -421,17 +420,6 @@ class AgentObservabilityQueries:
 
     def search_log_identities(self, *, app: App, agent_id: str, keyword: str) -> tuple[ConsoleLogIdentity, ...]:
         """Find matching end users and workspace accounts with logs in the admitted Agent's sources."""
-        pattern = f"%{escape_like_pattern(keyword)}%"
-        exact_end_user_match = EndUser.session_id == keyword
-        account_match = Account.name.ilike(pattern, escape="\\")
-        try:
-            internal_id = str(UUID(keyword))
-        except ValueError:
-            internal_id = None
-        if internal_id is not None:
-            exact_end_user_match = or_(exact_end_user_match, EndUser.id == internal_id)
-            account_match = or_(account_match, Account.id == internal_id)
-
         params = AgentLogQueryParams()
         source_filter = AgentSourceFilter(kind="all")
         webapp_logs = self._select_webapp_log_rows(
@@ -440,44 +428,28 @@ class AgentObservabilityQueries:
         workflow_logs = self._select_workflow_log_rows(
             app=app, agent_id=agent_id, workflow_app=aliased(App), params=params, source_filter=source_filter
         ).with_only_columns(WorkflowNodeExecutionModel.id)
-        end_users = self._session.execute(
-            select(EndUser.id, EndUser.session_id)
-            .where(
-                EndUser.tenant_id == app.tenant_id,
-                or_(exact_end_user_match, EndUser.session_id.ilike(pattern, escape="\\")),
-                or_(
-                    webapp_logs.where(Conversation.from_end_user_id == EndUser.id).correlate(EndUser).exists(),
-                    workflow_logs.where(
-                        WorkflowNodeExecutionModel.created_by_role.in_(_WORKFLOW_END_USER_ROLES),
-                        WorkflowNodeExecutionModel.created_by == EndUser.id,
-                    )
-                    .correlate(EndUser)
-                    .exists(),
-                ),
-            )
-            .order_by(exact_end_user_match.desc(), EndUser.id)
-            .limit(_LOG_IDENTITY_SEARCH_LIMIT)
-        ).all()
-        accounts = self._session.execute(
-            select(Account.id, Account.name)
-            .where(
-                account_match,
-                or_(
-                    webapp_logs.where(Conversation.from_account_id == Account.id).correlate(Account).exists(),
-                    workflow_logs.where(
-                        WorkflowNodeExecutionModel.created_by_role == CreatorUserRole.ACCOUNT,
-                        WorkflowNodeExecutionModel.created_by == Account.id,
-                    )
-                    .correlate(Account)
-                    .exists(),
-                ),
-            )
-            .order_by(Account.name, Account.id)
-            .limit(_LOG_IDENTITY_SEARCH_LIMIT)
-        ).all()
-        return (
-            *(ConsoleLogIdentity(identity, label, ConsoleLogIdentitySource.END_USER) for identity, label in end_users),
-            *(ConsoleLogIdentity(identity, label, ConsoleLogIdentitySource.ACCOUNT) for identity, label in accounts),
+        return search_log_identities(
+            self._session,
+            tenant_id=app.tenant_id,
+            keyword=keyword,
+            end_user_visible=or_(
+                webapp_logs.where(Conversation.from_end_user_id == EndUser.id).correlate(EndUser).exists(),
+                workflow_logs.where(
+                    WorkflowNodeExecutionModel.created_by_role.in_(_WORKFLOW_END_USER_ROLES),
+                    WorkflowNodeExecutionModel.created_by == EndUser.id,
+                )
+                .correlate(EndUser)
+                .exists(),
+            ),
+            account_visible=or_(
+                webapp_logs.where(Conversation.from_account_id == Account.id).correlate(Account).exists(),
+                workflow_logs.where(
+                    WorkflowNodeExecutionModel.created_by_role == CreatorUserRole.ACCOUNT,
+                    WorkflowNodeExecutionModel.created_by == Account.id,
+                )
+                .correlate(Account)
+                .exists(),
+            ),
         )
 
     def list_log_messages(
@@ -1694,13 +1666,7 @@ class SQLAlchemyAgentObservabilityRepository:
     @staticmethod
     def _require_existing_runtime_app(session: Session, *, tenant_id: str, agent_id: str) -> App:
         """Find the Agent's runtime App in the workspace or raise if either is unavailable."""
-        agent = find_runtime_resolvable_agent(session, tenant_id=tenant_id, agent_id=agent_id)
-        if agent is None:
-            raise AgentObservabilityNotFoundError
-        app_id = agent.backing_app_id
-        if app_id is None and agent.scope != AgentScope.WORKFLOW_ONLY:
-            app_id = agent.app_id
-        app = find_runtime_app(session, tenant_id=tenant_id, app_id=app_id) if app_id else None
+        app = find_existing_agent_runtime_app(session, tenant_id=tenant_id, agent_id=agent_id)
         if app is None:
             raise AgentObservabilityNotFoundError
         return app
@@ -1805,45 +1771,82 @@ class SQLAlchemyAgentObservabilityRepository:
     ) -> Generator[AgentLogExportRow]:
         """Stage matching IDs in timestamp order and yield detached log rows in bounded read batches.
 
-        Stop if the Agent's runtime App changes. Rows removed before a batch read are omitted.
+        Retry eligible standby failures before writing rows from the staged selection or batch.
+        Stop if the runtime App changes after staging. Rows removed before a batch read are omitted.
         """
         with TemporaryFile(mode="w+t", encoding="utf-8") as id_file:
-            with self._existing_runtime(tenant_id=tenant_id, agent_id=agent_id) as (session, app):
-                app_id = app.id
-                selected = AgentObservabilityQueries(session).matching_export_logs(
-                    app=app, agent_id=agent_id, params=self._export_log_params(filters)
-                )
-                if selected is None:
-                    return
-                # Only IDs are streamed to disk during the initial scan.
-                statement = (
-                    select(selected.c.source, selected.c.row_id)
-                    .order_by(selected.c.created_at, selected.c.source, selected.c.row_id)
-                    .execution_options(yield_per=1000)
-                )
-                with session.execute(statement) as result:
-                    id_file.writelines(f"{source}\t{row_id}\n" for source, row_id in result)
+            app_id = read_log_export_with_retry(
+                self._session_factory,
+                agent_id,
+                "ids",
+                partial(
+                    self._stage_export_ids, tenant_id=tenant_id, agent_id=agent_id, filters=filters, output=id_file
+                ),
+                export_kind="agent",
+            )
             id_file.seek(0)
             selected_ids = (line.rstrip("\n").split("\t", 1) for line in id_file)
             for batch in batched(selected_ids, _LOG_EXPORT_BATCH_SIZE, strict=False):
                 webapp_ids = tuple(row_id for source, row_id in batch if source == "webapp")
                 workflow_ids = tuple(row_id for source, row_id in batch if source == "workflow")
-                with self._existing_runtime(tenant_id=tenant_id, agent_id=agent_id) as (session, app):
-                    if app.id != app_id:
-                        raise AgentObservabilityNotFoundError
-                    queries = AgentObservabilityQueries(session)
-                    rows_by_source = {
-                        "webapp": {
-                            row.message_id: row for row in queries.read_export_webapp_rows(app=app, row_ids=webapp_ids)
-                        },
-                        "workflow": {
-                            row.message_id: row
-                            for row in queries.read_export_workflow_rows(
-                                app=app, agent_id=agent_id, row_ids=workflow_ids
-                            )
-                        },
-                    }
+                rows_by_source = read_log_export_with_retry(
+                    self._session_factory,
+                    agent_id,
+                    "rows",
+                    partial(
+                        self._read_export_batch,
+                        tenant_id=tenant_id,
+                        agent_id=agent_id,
+                        app_id=app_id,
+                        webapp_ids=webapp_ids,
+                        workflow_ids=workflow_ids,
+                    ),
+                    export_kind="agent",
+                )
                 yield from (row for source, row_id in batch if (row := rows_by_source[source].get(row_id)) is not None)
+
+    def _stage_export_ids(
+        self, session: Session, *, tenant_id: str, agent_id: str, filters: AgentLogExportFilters, output: TextIO
+    ) -> str:
+        """Replace the scratch selection with matching IDs and return the scoped runtime App ID."""
+        app = self._require_existing_runtime_app(session, tenant_id=tenant_id, agent_id=agent_id)
+        output.seek(0)
+        output.truncate()
+        selected = AgentObservabilityQueries(session).matching_export_logs(
+            app=app, agent_id=agent_id, params=self._export_log_params(filters)
+        )
+        if selected is not None:
+            statement = (
+                select(selected.c.source, selected.c.row_id)
+                .order_by(selected.c.created_at, selected.c.source, selected.c.row_id)
+                .execution_options(yield_per=1000)
+            )
+            with session.execute(statement) as result:
+                output.writelines(f"{source}\t{row_id}\n" for source, row_id in result)
+        return app.id
+
+    def _read_export_batch(
+        self,
+        session: Session,
+        *,
+        tenant_id: str,
+        agent_id: str,
+        app_id: str,
+        webapp_ids: tuple[str, ...],
+        workflow_ids: tuple[str, ...],
+    ) -> dict[str, dict[str, AgentLogExportRow]]:
+        """Materialize the staged batch within the original runtime App, or raise if it changed."""
+        app = self._require_existing_runtime_app(session, tenant_id=tenant_id, agent_id=agent_id)
+        if app.id != app_id:
+            raise AgentObservabilityNotFoundError
+        queries = AgentObservabilityQueries(session)
+        return {
+            "webapp": {row.message_id: row for row in queries.read_export_webapp_rows(app=app, row_ids=webapp_ids)},
+            "workflow": {
+                row.message_id: row
+                for row in queries.read_export_workflow_rows(app=app, agent_id=agent_id, row_ids=workflow_ids)
+            },
+        }
 
     def search_log_identities(
         self, context: RequestContext, agent_id: str, *, keyword: str

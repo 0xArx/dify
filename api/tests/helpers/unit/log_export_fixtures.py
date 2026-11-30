@@ -66,16 +66,18 @@ def log_export_redis(monkeypatch: pytest.MonkeyPatch) -> Iterator[LogExportRedis
 
     def reserve_dispatch(*, keys: list[str], args: list[Any]) -> int:
         queue, task, lease, dispatch, requests = keys
-        entry, member, lease_seconds = args
+        entry, member, lease_seconds, token = args
         if read_head(keys=[queue]) != entry:
             return 0
         if task not in cache:
             queues[queue].pop(0)
             active[requests].discard(member)
             return -1
-        if lease in cache or dispatch in cache:
+        if lease in cache:
             return 0
-        setex(dispatch, lease_seconds, "1")
+        if dispatch in cache:
+            return int(cache[dispatch] == token)
+        setex(dispatch, lease_seconds, token)
         return 1
 
     def claim(*, keys: tuple[str, ...], args: list[Any]) -> int:
@@ -151,7 +153,6 @@ def log_export_redis(monkeypatch: pytest.MonkeyPatch) -> Iterator[LogExportRedis
 
 @dataclass(frozen=True)
 class LogExportStorageIo:
-    exists: MagicMock
     load: MagicMock
     save_from_path: MagicMock
     generate_presigned_url: MagicMock
@@ -161,12 +162,11 @@ class LogExportStorageIo:
 def log_export_storage() -> Iterator[LogExportStorageIo]:
     """Intercept object I/O while the production adapter writes and opens the CSV."""
     with (
-        patch.object(storage, "exists") as exists,
         patch.object(storage, "load") as load,
         patch.object(storage, "save_from_path") as save_from_path,
         patch.object(storage, "generate_presigned_url") as sign,
     ):
-        yield LogExportStorageIo(exists, load, save_from_path, sign)
+        yield LogExportStorageIo(load, save_from_path, sign)
 
 
 @pytest.fixture

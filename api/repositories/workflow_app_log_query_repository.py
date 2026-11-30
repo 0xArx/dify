@@ -5,7 +5,7 @@ from datetime import datetime
 from enum import Enum
 from typing import override
 
-from sqlalchemy import Select, and_, case, func, literal, or_, select, tuple_
+from sqlalchemy import CTE, Select, and_, case, func, literal, or_, select, tuple_
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import Session, aliased, sessionmaker
 from sqlalchemy.orm.util import AliasedClass
@@ -21,10 +21,11 @@ from models.evaluation import EvaluationRun, EvaluationRunItem, EvaluationRunSta
 from models.model import AppMode
 from models.trigger import WorkflowTriggerLog
 from repositories.app.console_repository import find_console_app
-from repositories.log_export_count import execute_log_export_count
+from repositories.log_export_queries import execute_log_export_count, read_log_export_with_retry
+from repositories.log_identity_queries import search_log_identities
 from services.app.console_service import ConsoleAppNotFoundError
-from services.entities.conversation_entities import ConsoleLogIdentity, ConsoleLogIdentitySource
-from services.retention.workflow_run.log_export_service import WorkflowLogExportFilters, WorkflowLogExportScope
+from services.entities.log_identity import ConsoleLogIdentity
+from services.workflow_app_log_contracts import WorkflowLogExportFilters, WorkflowLogScope
 from services.workflow_app_log_query_service import (
     WorkflowAppLogAccount,
     WorkflowAppLogEndUser,
@@ -35,7 +36,6 @@ from services.workflow_app_log_query_service import (
     WorkflowLogExportRow,
 )
 
-_LOG_IDENTITY_SEARCH_LIMIT = 20
 _LOG_EXPORT_BATCH_SIZE = 100
 
 
@@ -46,16 +46,16 @@ class WorkflowAppLogQueryRepository(WorkflowAppLogQuery):
         self._include_evaluation = include_evaluation
 
     @override
-    def get_log_export_scope(self, context: RequestContext, app_id: str) -> WorkflowLogExportScope:
+    def get_log_scope(self, context: RequestContext, app_id: str) -> WorkflowLogScope:
         """Resolve an accessible Workflow app using the authenticated workspace."""
         with self._session_factory() as session:
             app = find_console_app(session, workspace_id=context.active_workspace_id, app_id=app_id)
             if app is None or app.mode != AppMode.WORKFLOW:
                 raise ConsoleAppNotFoundError("Workflow app not found.")
-            return WorkflowLogExportScope(tenant_id=app.tenant_id, app_id=app.id)
+            return WorkflowLogScope(tenant_id=app.tenant_id, app_id=app.id)
 
     @override
-    def count_log_export_rows(self, *, scope: WorkflowLogExportScope, filters: WorkflowLogExportFilters) -> int | None:
+    def count_log_export_rows(self, *, scope: WorkflowLogScope, filters: WorkflowLogExportFilters) -> int | None:
         """Count one CSV row per run with a matching live Logs entry."""
         with self._session_factory() as session:
             statement = (
@@ -67,15 +67,19 @@ class WorkflowAppLogQueryRepository(WorkflowAppLogQuery):
                     self._matching_export_logs(scope=scope, filters=filters).exists(),
                 )
             )
-            statement = self._filter_runs(statement, WorkflowRun, keyword=filters.keyword, status=filters.status)
+            statement = statement.where(*self._run_filters(WorkflowRun, keyword=filters.keyword, status=filters.status))
             result = execute_log_export_count(session, statement)
             return result[0] if result is not None else None
 
     @override
     def iter_log_export_rows(
-        self, *, scope: WorkflowLogExportScope, filters: WorkflowLogExportFilters
+        self, *, scope: WorkflowLogScope, filters: WorkflowLogExportFilters
     ) -> Iterator[WorkflowLogExportRow]:
-        """Yield one row per matching run in log order, closing the read session before yielding each page."""
+        """Yield one row per matching run in log order.
+
+        Bound each query by a page of log candidates. Retry at the same cursor and release the session
+        before yielding rows. Advance past candidates without a matching run as well.
+        """
         end_before = naive_utc_now()
         matching_log = (
             self._matching_export_logs(scope=scope, filters=filters)
@@ -84,68 +88,58 @@ class WorkflowAppLogQueryRepository(WorkflowAppLogQuery):
             .limit(1)
             .scalar_subquery()
         )
-        statement = (
-            select(
-                WorkflowAppLog.created_at,
-                WorkflowAppLog.id,
-                WorkflowRun.id,
-                WorkflowRun.inputs,
-                WorkflowRun.outputs,
-                WorkflowRun.status,
-                WorkflowRun.triggered_from,
-                WorkflowAppLog.created_from,
-                EndUser.session_id,
-                case((WorkflowAppLog.created_by_role == CreatorUserRole.ACCOUNT, WorkflowAppLog.created_by)),
-                Account.name,
-            )
-            .select_from(WorkflowAppLog)
-            .join(
-                WorkflowRun,
-                and_(
-                    WorkflowRun.id == WorkflowAppLog.workflow_run_id,
-                    WorkflowRun.tenant_id == WorkflowAppLog.tenant_id,
-                    WorkflowRun.app_id == WorkflowAppLog.app_id,
-                ),
-            )
-            .outerjoin(
-                EndUser,
-                and_(
-                    WorkflowAppLog.created_by_role == CreatorUserRole.END_USER,
-                    WorkflowAppLog.created_by == EndUser.id,
-                    EndUser.tenant_id == scope.tenant_id,
-                ),
-            )
-            .outerjoin(
-                Account,
-                and_(
-                    WorkflowAppLog.created_by_role == CreatorUserRole.ACCOUNT, WorkflowAppLog.created_by == Account.id
-                ),
-            )
-            .where(
-                WorkflowRun.tenant_id == scope.tenant_id,
-                WorkflowRun.app_id == scope.app_id,
-                WorkflowRun.created_at < end_before,
-                WorkflowAppLog.created_at < end_before,
-                WorkflowAppLog.id == matching_log,
-            )
-            .order_by(WorkflowAppLog.created_at, WorkflowAppLog.id)
+        candidates = self._filter_export_logs(
+            select(WorkflowAppLog).where(WorkflowAppLog.created_at < end_before), scope=scope, filters=filters
         )
-        statement = self._filter_export_logs(statement, scope=scope, filters=filters)
-        statement = self._filter_runs(statement, WorkflowRun, keyword=filters.keyword, status=filters.status)
+        run_filters = self._run_filters(WorkflowRun, keyword=filters.keyword, status=filters.status)
         cursor: tuple[datetime, str] | None = None
         has_more = True
         while has_more:
-            page = statement.limit(_LOG_EXPORT_BATCH_SIZE)
-            if cursor is not None:
-                page = page.where(
-                    tuple_(WorkflowAppLog.created_at, WorkflowAppLog.id)
-                    > tuple_(
-                        literal(cursor[0], type_=WorkflowAppLog.created_at.type),
-                        literal(cursor[1], type_=WorkflowAppLog.id.type),
-                    )
+            log = aliased(WorkflowAppLog, self._page_export_logs(candidates, cursor))
+            page = (
+                select(
+                    log.created_at,
+                    log.id,
+                    WorkflowRun.id,
+                    WorkflowRun.inputs,
+                    WorkflowRun.outputs,
+                    WorkflowRun.status,
+                    WorkflowRun.triggered_from,
+                    log.created_from,
+                    EndUser.session_id,
+                    case((log.created_by_role == CreatorUserRole.ACCOUNT, log.created_by)),
+                    Account.name,
                 )
-            with self._session_factory() as session:
-                batch = session.execute(page).tuples().all()
+                .select_from(log)
+                .outerjoin(
+                    WorkflowRun,
+                    and_(
+                        WorkflowRun.id == log.workflow_run_id,
+                        WorkflowRun.tenant_id == scope.tenant_id,
+                        WorkflowRun.app_id == scope.app_id,
+                        WorkflowRun.created_at < end_before,
+                        log.id == matching_log,
+                        *run_filters,
+                    ),
+                )
+                .outerjoin(
+                    EndUser,
+                    and_(
+                        log.created_by_role == CreatorUserRole.END_USER,
+                        log.created_by == EndUser.id,
+                        EndUser.tenant_id == scope.tenant_id,
+                    ),
+                )
+                .outerjoin(Account, and_(log.created_by_role == CreatorUserRole.ACCOUNT, log.created_by == Account.id))
+                .order_by(log.created_at, log.id)
+            )
+            batch = read_log_export_with_retry(
+                self._session_factory,
+                scope.app_id,
+                "run",
+                lambda session, query=page: session.execute(query).tuples().all(),
+                export_kind="workflow",
+            )
             for (
                 created_at,
                 _log_id,
@@ -159,35 +153,56 @@ class WorkflowAppLogQueryRepository(WorkflowAppLogQuery):
                 account_id,
                 name,
             ) in batch:
-                yield WorkflowLogExportRow(
-                    run_id=run_id,
-                    created_at=created_at,
-                    inputs=inputs,
-                    outputs=outputs,
-                    status=status,
-                    trigger_by=created_from
-                    if trigger is None or trigger == WorkflowRunTriggeredFrom.APP_RUN
-                    else trigger,
-                    end_user_id=user_id,
-                    account_id=account_id,
-                    account_name=name,
-                )
+                if run_id is not None:
+                    yield WorkflowLogExportRow(
+                        run_id=run_id,
+                        created_at=created_at,
+                        inputs=inputs,
+                        outputs=outputs,
+                        status=status,
+                        trigger_by=created_from
+                        if trigger is None or trigger == WorkflowRunTriggeredFrom.APP_RUN
+                        else trigger,
+                        end_user_id=user_id,
+                        account_id=account_id,
+                        account_name=name,
+                    )
             has_more = len(batch) == _LOG_EXPORT_BATCH_SIZE
             if has_more:
                 cursor = (batch[-1][0], batch[-1][1])
 
+    @staticmethod
+    def _page_export_logs(candidates: Select[tuple[WorkflowAppLog]], cursor: tuple[datetime, str] | None) -> CTE:
+        """Select a bounded, ordered page from the app's eligible log entries after the cursor."""
+        if cursor is not None:
+            cursor_at, cursor_id = cursor
+            candidates = candidates.where(
+                WorkflowAppLog.created_at >= cursor_at,
+                tuple_(WorkflowAppLog.created_at, WorkflowAppLog.id)
+                > tuple_(
+                    literal(cursor_at, type_=WorkflowAppLog.created_at.type),
+                    literal(cursor_id, type_=WorkflowAppLog.id.type),
+                ),
+            )
+        # Find the page's time ceiling using the timestamp index before sorting tied IDs.
+        candidate_times = (
+            candidates.with_only_columns(WorkflowAppLog.created_at)
+            .order_by(WorkflowAppLog.created_at)
+            .limit(_LOG_EXPORT_BATCH_SIZE)
+            .subquery()
+        )
+        page_end = select(func.max(candidate_times.c.created_at)).scalar_subquery()
+        return (
+            candidates.where(WorkflowAppLog.created_at <= page_end)
+            .order_by(WorkflowAppLog.created_at, WorkflowAppLog.id)
+            .limit(_LOG_EXPORT_BATCH_SIZE)
+            .cte("workflow_export_candidates")
+            .prefix_with("MATERIALIZED", dialect="postgresql")
+        )
+
     @override
-    def search_log_export_identities(
-        self, *, scope: WorkflowLogExportScope, keyword: str
-    ) -> tuple[ConsoleLogIdentity, ...]:
+    def search_log_identities(self, *, scope: WorkflowLogScope, keyword: str) -> tuple[ConsoleLogIdentity, ...]:
         """Find actors with a live run in the app by label or ID, including former workspace members."""
-        pattern = f"%{escape_like_pattern(keyword)}%"
-        identity_id = self._safe_parse_uuid(keyword)
-        exact_end_user = EndUser.session_id == keyword
-        account_match = Account.name.ilike(pattern, escape="\\")
-        if identity_id is not None:
-            exact_end_user = or_(exact_end_user, EndUser.id == str(identity_id))
-            account_match = or_(account_match, Account.id == str(identity_id))
         visible_logs = (
             select(1)
             .select_from(WorkflowAppLog)
@@ -202,44 +217,23 @@ class WorkflowAppLogQueryRepository(WorkflowAppLogQuery):
             .where(WorkflowAppLog.tenant_id == scope.tenant_id, WorkflowAppLog.app_id == scope.app_id)
         )
         with self._session_factory() as session:
-            end_users = session.execute(
-                select(EndUser.id, EndUser.session_id)
-                .where(
-                    EndUser.tenant_id == scope.tenant_id,
-                    or_(exact_end_user, EndUser.session_id.ilike(pattern, escape="\\")),
-                    visible_logs.where(
-                        WorkflowAppLog.created_by_role == CreatorUserRole.END_USER,
-                        WorkflowAppLog.created_by == EndUser.id,
-                    ).exists(),
-                )
-                .order_by(exact_end_user.desc(), EndUser.id)
-                .limit(_LOG_IDENTITY_SEARCH_LIMIT)
-            ).all()
-            accounts = session.execute(
-                select(Account.id, Account.name)
-                .where(
-                    account_match,
-                    visible_logs.where(
-                        WorkflowAppLog.created_by_role == CreatorUserRole.ACCOUNT,
-                        WorkflowAppLog.created_by == Account.id,
-                    ).exists(),
-                )
-                .order_by(Account.name, Account.id)
-                .limit(_LOG_IDENTITY_SEARCH_LIMIT)
-            ).all()
-            return (
-                *(
-                    ConsoleLogIdentity(identity, label or identity, ConsoleLogIdentitySource.END_USER)
-                    for identity, label in end_users
-                ),
-                *(
-                    ConsoleLogIdentity(identity, label, ConsoleLogIdentitySource.ACCOUNT)
-                    for identity, label in accounts
-                ),
+            return search_log_identities(
+                session,
+                tenant_id=scope.tenant_id,
+                keyword=keyword,
+                end_user_visible=visible_logs.where(
+                    WorkflowAppLog.created_by_role == CreatorUserRole.END_USER,
+                    WorkflowAppLog.created_by == EndUser.id,
+                ).exists(),
+                account_visible=visible_logs.where(
+                    WorkflowAppLog.created_by_role == CreatorUserRole.ACCOUNT,
+                    WorkflowAppLog.created_by == Account.id,
+                ).exists(),
+                fallback_to_end_user_id=True,
             )
 
     def _matching_export_logs(
-        self, *, scope: WorkflowLogExportScope, filters: WorkflowLogExportFilters
+        self, *, scope: WorkflowLogScope, filters: WorkflowLogExportFilters
     ) -> Select[tuple[str]]:
         """Select the current run's published log IDs within the app and requested time and identity filters."""
         return (
@@ -249,7 +243,7 @@ class WorkflowAppLogQueryRepository(WorkflowAppLogQuery):
         )
 
     def _filter_export_logs[RowT: tuple[object, ...]](
-        self, statement: Select[RowT], *, scope: WorkflowLogExportScope, filters: WorkflowLogExportFilters
+        self, statement: Select[RowT], *, scope: WorkflowLogScope, filters: WorkflowLogExportFilters
     ) -> Select[RowT]:
         """Use the same application, date and identity predicates for preview and CSV reads."""
         statement = statement.where(
@@ -352,7 +346,7 @@ class WorkflowAppLogQueryRepository(WorkflowAppLogQuery):
             else:
                 stmt = stmt.add_columns(literal(None).label("trigger_metadata"))
 
-            stmt = self._filter_runs(stmt, workflow_run, keyword=keyword, status=status)
+            stmt = stmt.where(*self._run_filters(workflow_run, keyword=keyword, status=status))
             stmt = self._filter_log_dates(stmt, created_at_before=created_at_before, created_at_after=created_at_after)
             stmt = self._filter_log_identities(stmt, end_user_ids=end_user_ids, account_ids=account_ids)
 
@@ -443,15 +437,15 @@ class WorkflowAppLogQueryRepository(WorkflowAppLogQuery):
                 ),
             )
 
-    def _filter_runs[RowT: tuple[object, ...]](
+    def _run_filters(
         self,
-        statement: Select[RowT],
         workflow_run: type[WorkflowRun] | AliasedClass[WorkflowRun],
         *,
         keyword: str | None,
         status: WorkflowExecutionStatus | None,
-    ) -> Select[RowT]:
-        """Apply the Logs page's run keyword and status filters to a scoped statement."""
+    ) -> list[ColumnElement[bool]]:
+        """Build the Logs page's predicates for the given run alias and optional filters."""
+        conditions: list[ColumnElement[bool]] = []
         if keyword:
             keyword_like_value = f"%{escape_like_pattern(keyword[:30])}%"
             run_creator = aliased(EndUser)
@@ -469,10 +463,10 @@ class WorkflowAppLogQueryRepository(WorkflowAppLogQuery):
             ]
             if keyword_uuid := self._safe_parse_uuid(keyword):
                 keyword_conditions.append(workflow_run.id == str(keyword_uuid))
-            statement = statement.where(or_(*keyword_conditions))
+            conditions.append(or_(*keyword_conditions))
         if status is not None:
-            statement = statement.where(workflow_run.status == status)
-        return statement
+            conditions.append(workflow_run.status == status)
+        return conditions
 
     @staticmethod
     def _filter_log_dates[RowT: tuple[object, ...]](
