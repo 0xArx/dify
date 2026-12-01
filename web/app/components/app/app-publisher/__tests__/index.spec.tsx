@@ -263,7 +263,6 @@ it.each([
     renderPublisher({
       app: { mode, permission_keys },
       workspacePermissionKeys: [],
-      systemFeatures: { enable_app_deploy: false },
     })
     await user.click(trigger())
     if (mode === 'workflow') await screen.findByText('Release 5')
@@ -582,4 +581,22 @@ it('preserves deployment configuration after an outside press and restores dismi
     ).not.toBeInTheDocument(),
   )
   expect(trigger()).toHaveAttribute('aria-expanded', 'false')
+})
+
+it('shows the publish paused notice below environment tabs when Built-in is suspended', async () => {
+  const user = userEvent.setup()
+  api.environments.mockResolvedValue({
+    data: environments,
+    built_in_suspension: {
+      suspended: true,
+      suspended_at: 1_710_000_000,
+    },
+  })
+  renderPublisher({ app: { mode: 'workflow', permission_keys: [AppACLPermission.Deploy] } })
+  await user.click(trigger())
+  expect(await screen.findByText('deployments.studio.pauseNotice.title')).toBeInTheDocument()
+  expect(screen.getByText('deployments.studio.pauseNotice.publish')).toBeInTheDocument()
+  const builtInTab = screen.getByRole('button', { name: 'workflow.nodes.common.memories.builtIn' })
+  const notice = screen.getByText('deployments.studio.pauseNotice.title')
+  expect(builtInTab.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 })

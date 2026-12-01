@@ -19,6 +19,7 @@ import {
   zConversationVariableNotFoundError,
   zConversationVariableTypeMismatchError,
   zDatasetNameDuplicateError,
+  zDeploymentSuspendedError,
   zEndUserNotFoundError,
   zFileAccessDeniedError,
   zFileExtensionBlockedError,
@@ -31,6 +32,7 @@ import {
   zInvalidActionError,
   zInvalidFormDataError,
   zInvalidMetadataError,
+  zInvalidUploadTokenError,
   zKnowledgeFsAccessDeniedError,
   zKnowledgeFsConflictError,
   zKnowledgeFsInvalidCredentialError,
@@ -52,6 +54,7 @@ import {
   zProviderNotSupportSpeechToTextError,
   zProviderQuotaExceededError,
   zRateLimitError,
+  zServiceUnavailableError,
   zSpeechToTextDisabledError,
   zTooManyFilesError,
   zTriggerWorkflowServiceModeUnavailableError,
@@ -377,6 +380,8 @@ import {
   zPostFormHumanInputByFormTokenBody,
   zPostFormHumanInputByFormTokenPath,
   zPostFormHumanInputByFormTokenResponse,
+  zPostFormHumanInputByFormTokenUploadTokenPath,
+  zPostFormHumanInputByFormTokenUploadTokenResponse,
   zPostKnowledgeFsQueryStreamBody,
   zPostKnowledgeFsQueryStreamResponse,
   zPostKnowledgeFsSpacesByControlSpaceIdDeletionJobsByJobIdRetryHeaders,
@@ -822,11 +827,13 @@ export const post5 = oc
     agent_not_published: { status: 400, data: zAgentNotPublishedError },
     app_unavailable: { status: 400, data: zAppUnavailableError },
     completion_request_error: { status: 400, data: zCompletionRequestError },
+    deployment_suspended: { status: 403, data: zDeploymentSuspendedError },
     model_currently_not_support: { status: 400, data: zModelCurrentlyNotSupportError },
     not_chat_app: { status: 400, data: zNotChatAppError },
     provider_not_initialize: { status: 400, data: zProviderNotInitializeError },
     provider_quota_exceeded: { status: 400, data: zProviderQuotaExceededError },
     rate_limit_error: { status: 429, data: zRateLimitError },
+    service_unavailable: { status: 503, data: zServiceUnavailableError },
     workflow_version_execution_not_allowed: {
       status: 403,
       data: zWorkflowVersionExecutionNotAllowedError,
@@ -890,9 +897,11 @@ export const post7 = oc
   .errors({
     app_unavailable: { status: 400, data: zAppUnavailableError },
     completion_request_error: { status: 400, data: zCompletionRequestError },
+    deployment_suspended: { status: 403, data: zDeploymentSuspendedError },
     model_currently_not_support: { status: 400, data: zModelCurrentlyNotSupportError },
     provider_not_initialize: { status: 400, data: zProviderNotInitializeError },
     provider_quota_exceeded: { status: 400, data: zProviderQuotaExceededError },
+    service_unavailable: { status: 503, data: zServiceUnavailableError },
   })
 
 export const completionMessages = {
@@ -2580,6 +2589,31 @@ export const files = {
 }
 
 /**
+ * Require the read/submit app key; issue the grant for the actual storage version and original owner
+ */
+export const post34 = oc
+  .route({
+    inputStructure: 'detailed',
+    method: 'POST',
+    operationId: 'postFormHumanInputByFormTokenUploadToken',
+    path: '/form/human_input/{form_token}/upload-token',
+    summary:
+      'Require the read/submit app key; issue the grant for the actual storage version and original owner',
+    tags: ['service_api'],
+  })
+  .input(z.object({ params: zPostFormHumanInputByFormTokenUploadTokenPath }))
+  .output(zPostFormHumanInputByFormTokenUploadTokenResponse)
+  .errors({
+    human_input_form_expired: { status: 412, data: zHumanInputFormExpiredError },
+    human_input_form_submitted: { status: 412, data: zHumanInputFormSubmittedError },
+    invalid_upload_token: { status: 403, data: zInvalidUploadTokenError },
+  })
+
+export const uploadToken = {
+  post: post34,
+}
+
+/**
  * Get Human Input Form
  *
  * Retrieve a paused Human Input form's contents using the `form_token` from a `human_input_required` event. Requires **WebApp** delivery.
@@ -2607,7 +2641,7 @@ export const get23 = oc
  *
  * Submit the recipient's response to a paused Human Input form. The workflow resumes on acceptance; use [Stream Workflow Events](/api-reference/chatflows/stream-workflow-events) to follow subsequent events. Requires **WebApp** delivery.
  */
-export const post34 = oc
+export const post35 = oc
   .route({
     description:
       "Submit the recipient's response to a paused Human Input form. The workflow resumes on acceptance; use [Stream Workflow Events](/api-reference/chatflows/stream-workflow-events) to follow subsequent events. Requires **WebApp** delivery.",
@@ -2633,7 +2667,8 @@ export const post34 = oc
 
 export const byFormToken = {
   get: get23,
-  post: post34,
+  post: post35,
+  uploadToken,
 }
 
 export const humanInput = {
@@ -2667,7 +2702,7 @@ export const info = {
   get: get24,
 }
 
-export const post35 = oc
+export const post36 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
@@ -2688,7 +2723,7 @@ export const post35 = oc
   })
 
 export const queryStream = {
-  post: post35,
+  post: post36,
 }
 
 export const get25 = oc
@@ -2783,7 +2818,7 @@ export const deletionBatches = {
   byBatchId,
 }
 
-export const post36 = oc
+export const post37 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
@@ -2812,7 +2847,7 @@ export const post36 = oc
   })
 
 export const retry = {
-  post: post36,
+  post: post37,
 }
 
 export const get28 = oc
@@ -2915,7 +2950,7 @@ export const bulk = {
   delete: delete9,
 }
 
-export const post37 = oc
+export const post38 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
@@ -2947,7 +2982,7 @@ export const post37 = oc
   })
 
 export const reindex = {
-  post: post37,
+  post: post38,
 }
 
 export const get30 = oc
@@ -3207,7 +3242,7 @@ export const documents2 = {
   byDocumentId: byDocumentId2,
 }
 
-export const post38 = oc
+export const post39 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
@@ -3231,7 +3266,7 @@ export const post38 = oc
   })
 
 export const retry2 = {
-  post: post38,
+  post: post39,
 }
 
 export const delete11 = oc
@@ -3453,7 +3488,7 @@ export const logicalDocuments = {
   byDocumentId: byDocumentId3,
 }
 
-export const post39 = oc
+export const post40 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
@@ -3482,14 +3517,14 @@ export const post39 = oc
   })
 
 export const admission = {
-  post: post39,
+  post: post40,
 }
 
 export const queries = {
   admission,
 }
 
-export const post40 = oc
+export const post41 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
@@ -3518,10 +3553,10 @@ export const post40 = oc
   })
 
 export const queryImages = {
-  post: post40,
+  post: post41,
 }
 
-export const post41 = oc
+export const post42 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
@@ -3551,7 +3586,7 @@ export const post41 = oc
   })
 
 export const plan = {
-  post: post41,
+  post: post42,
 }
 
 export const get41 = oc
@@ -3585,7 +3620,7 @@ export const partials = {
   get: get41,
 }
 
-export const post42 = oc
+export const post43 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
@@ -3611,7 +3646,7 @@ export const post42 = oc
   })
 
 export const resume = {
-  post: post42,
+  post: post43,
 }
 
 export const delete13 = oc
@@ -3693,7 +3728,7 @@ export const get43 = oc
     knowledge_fs_upstream_unavailable: { status: 502, data: zKnowledgeFsUpstreamUnavailableError },
   })
 
-export const post43 = oc
+export const post44 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
@@ -3727,7 +3762,7 @@ export const post43 = oc
 
 export const researchTasks = {
   get: get43,
-  post: post43,
+  post: post44,
   plan,
   byTaskId: byTaskId4,
 }
@@ -3821,7 +3856,7 @@ export const settings = {
   migrations,
 }
 
-export const post44 = oc
+export const post45 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
@@ -3850,7 +3885,7 @@ export const post44 = oc
   })
 
 export const refresh = {
-  post: post44,
+  post: post45,
 }
 
 export const byConnectionId = {
@@ -3883,7 +3918,7 @@ export const get46 = oc
     knowledge_fs_upstream_unavailable: { status: 502, data: zKnowledgeFsUpstreamUnavailableError },
   })
 
-export const post45 = oc
+export const post46 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
@@ -3914,7 +3949,7 @@ export const post45 = oc
 
 export const sourceConnections = {
   get: get46,
-  post: post45,
+  post: post46,
   byConnectionId,
 }
 
@@ -3943,7 +3978,7 @@ export const sourceProviders = {
   get: get47,
 }
 
-export const post46 = oc
+export const post47 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
@@ -3972,7 +4007,7 @@ export const post46 = oc
   })
 
 export const cancel = {
-  post: post46,
+  post: post47,
 }
 
 export const get48 = oc
@@ -4006,7 +4041,7 @@ export const pages = {
   get: get48,
 }
 
-export const post47 = oc
+export const post48 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
@@ -4032,10 +4067,10 @@ export const post47 = oc
   })
 
 export const retry3 = {
-  post: post47,
+  post: post48,
 }
 
-export const post48 = oc
+export const post49 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
@@ -4066,7 +4101,7 @@ export const post48 = oc
   })
 
 export const selection = {
-  post: post48,
+  post: post49,
 }
 
 export const get49 = oc
@@ -4133,7 +4168,7 @@ export const sourceWorkflows = {
 /**
  * @deprecated
  */
-export const post49 = oc
+export const post50 = oc
   .route({
     deprecated: true,
     inputStructure: 'detailed',
@@ -4164,10 +4199,10 @@ export const post49 = oc
   })
 
 export const crawl = {
-  post: post49,
+  post: post50,
 }
 
-export const post50 = oc
+export const post51 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
@@ -4198,10 +4233,10 @@ export const post50 = oc
   })
 
 export const crawlImport = {
-  post: post50,
+  post: post51,
 }
 
-export const post51 = oc
+export const post52 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
@@ -4231,7 +4266,7 @@ export const post51 = oc
   })
 
 export const crawlPreview = {
-  post: post51,
+  post: post52,
 }
 
 export const get51 = oc
@@ -4268,7 +4303,7 @@ export const files2 = {
 /**
  * @deprecated
  */
-export const post52 = oc
+export const post53 = oc
   .route({
     deprecated: true,
     inputStructure: 'detailed',
@@ -4300,13 +4335,13 @@ export const post52 = oc
   })
 
 export const import_ = {
-  post: post52,
+  post: post53,
 }
 
 /**
  * @deprecated
  */
-export const post53 = oc
+export const post54 = oc
   .route({
     deprecated: true,
     inputStructure: 'detailed',
@@ -4338,7 +4373,7 @@ export const post53 = oc
   })
 
 export const importFiles = {
-  post: post53,
+  post: post54,
 }
 
 export const get52 = oc
@@ -4372,7 +4407,7 @@ export const pages2 = {
   get: get52,
 }
 
-export const post54 = oc
+export const post55 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
@@ -4402,7 +4437,7 @@ export const post54 = oc
   })
 
 export const sync = {
-  post: post54,
+  post: post55,
 }
 
 export const get53 = oc
@@ -4460,7 +4495,7 @@ export const syncPolicy = {
   put: put3,
 }
 
-export const post55 = oc
+export const post56 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
@@ -4483,10 +4518,10 @@ export const post55 = oc
   })
 
 export const test = {
-  post: post55,
+  post: post56,
 }
 
-export const post56 = oc
+export const post57 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
@@ -4517,7 +4552,7 @@ export const post56 = oc
   })
 
 export const workflowImports = {
-  post: post56,
+  post: post57,
 }
 
 export const delete14 = oc
@@ -4645,7 +4680,7 @@ export const get55 = oc
     knowledge_fs_upstream_unavailable: { status: 502, data: zKnowledgeFsUpstreamUnavailableError },
   })
 
-export const post57 = oc
+export const post58 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
@@ -4677,7 +4712,7 @@ export const post57 = oc
 
 export const sources = {
   get: get55,
-  post: post57,
+  post: post58,
   bySourceId,
 }
 
@@ -4870,7 +4905,7 @@ export const knowledgeFs = {
  *
  * Submit feedback for a message. End users can rate messages as `like` or `dislike`, and optionally provide text feedback. Pass `null` for `rating` to revoke previously submitted feedback.
  */
-export const post58 = oc
+export const post59 = oc
   .route({
     description:
       'Submit feedback for a message. End users can rate messages as `like` or `dislike`, and optionally provide text feedback. Pass `null` for `rating` to revoke previously submitted feedback.',
@@ -4900,7 +4935,7 @@ export const post58 = oc
   })
 
 export const feedbacks2 = {
-  post: post58,
+  post: post59,
 }
 
 /**
@@ -5065,7 +5100,7 @@ export const site = {
  *
  * Convert text to speech.
  */
-export const post59 = oc
+export const post60 = oc
   .route({
     description: 'Convert text to speech.',
     inputStructure: 'detailed',
@@ -5086,7 +5121,7 @@ export const post59 = oc
   })
 
 export const textToAudio = {
-  post: post59,
+  post: post60,
 }
 
 /**
@@ -5177,7 +5212,7 @@ export const byWorkflowRunId2 = {
  *
  * Execute a workflow. Cannot be executed without a published workflow.
  */
-export const post60 = oc
+export const post61 = oc
   .route({
     description: 'Execute a workflow. Cannot be executed without a published workflow.',
     inputStructure: 'detailed',
@@ -5191,11 +5226,13 @@ export const post60 = oc
   .output(zPostWorkflowsRunResponse)
   .errors({
     completion_request_error: { status: 400, data: zCompletionRequestError },
+    deployment_suspended: { status: 403, data: zDeploymentSuspendedError },
     model_currently_not_support: { status: 400, data: zModelCurrentlyNotSupportError },
     not_workflow_app: { status: 400, data: zNotWorkflowAppError },
     provider_not_initialize: { status: 400, data: zProviderNotInitializeError },
     provider_quota_exceeded: { status: 400, data: zProviderQuotaExceededError },
     rate_limit_error: { status: 429, data: zRateLimitError },
+    service_unavailable: { status: 503, data: zServiceUnavailableError },
     trigger_workflow_service_mode_unavailable: {
       status: 403,
       data: zTriggerWorkflowServiceModeUnavailableError,
@@ -5203,7 +5240,7 @@ export const post60 = oc
   })
 
 export const run3 = {
-  post: post60,
+  post: post61,
   byWorkflowRunId: byWorkflowRunId2,
 }
 
@@ -5212,7 +5249,7 @@ export const run3 = {
  *
  * Stop a running workflow task. Only supported in `streaming` mode.
  */
-export const post61 = oc
+export const post62 = oc
   .route({
     description: 'Stop a running workflow task. Only supported in `streaming` mode.',
     inputStructure: 'detailed',
@@ -5232,7 +5269,7 @@ export const post61 = oc
   .errors({ not_workflow_app: { status: 400, data: zNotWorkflowAppError } })
 
 export const stop3 = {
-  post: post61,
+  post: post62,
 }
 
 export const byTaskId5 = {
@@ -5248,7 +5285,7 @@ export const tasks = {
  *
  * Execute a specific workflow version identified by its ID. Useful for running a particular published version of the workflow.
  */
-export const post62 = oc
+export const post63 = oc
   .route({
     description:
       'Execute a specific workflow version identified by its ID. Useful for running a particular published version of the workflow.',
@@ -5268,11 +5305,13 @@ export const post62 = oc
   .output(zPostWorkflowsByWorkflowIdRunResponse)
   .errors({
     completion_request_error: { status: 400, data: zCompletionRequestError },
+    deployment_suspended: { status: 403, data: zDeploymentSuspendedError },
     model_currently_not_support: { status: 400, data: zModelCurrentlyNotSupportError },
     not_workflow_app: { status: 400, data: zNotWorkflowAppError },
     provider_not_initialize: { status: 400, data: zProviderNotInitializeError },
     provider_quota_exceeded: { status: 400, data: zProviderQuotaExceededError },
     rate_limit_error: { status: 429, data: zRateLimitError },
+    service_unavailable: { status: 503, data: zServiceUnavailableError },
     trigger_workflow_service_mode_unavailable: {
       status: 403,
       data: zTriggerWorkflowServiceModeUnavailableError,
@@ -5284,7 +5323,7 @@ export const post62 = oc
   })
 
 export const run4 = {
-  post: post62,
+  post: post63,
 }
 
 export const byWorkflowId = {

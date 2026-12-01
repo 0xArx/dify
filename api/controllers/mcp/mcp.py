@@ -18,6 +18,8 @@ from libs import helper
 from models.enums import EndUserType
 from models.model import App, AppMCPServer, AppMode, EndUser
 from services.app.mcp_server_service import AppMCPServerStatus
+from services.enterprise.app_deploy_suspension import ensure_built_in_not_suspended
+from services.errors.app import AppDeploymentSuspendedError, AppDeploymentSuspensionCheckError
 
 _MCP_METHODS = frozenset(
     method
@@ -133,6 +135,21 @@ class MCPAppApi(Resource):
                 return self._protocol_version_error_response(request_id, header_value)
 
         try:
+            ensure_built_in_not_suspended(tenant_id=identity[2], app_id=identity[1])
+        except AppDeploymentSuspendedError as exc:
+            if isinstance(mcp_request, mcp_types.ClientNotification):
+                return Response("", status=202, content_type="application/json")
+            return helper.compact_generate_response(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "error": {"code": -32000, "message": str(exc)},
+                }
+            )
+        except AppDeploymentSuspensionCheckError as exc:
+            return self._suspension_check_error_response(request_id, mcp_request, exc)
+
+        try:
             # Reading/parsing may have taken time. Revalidate in the original
             # execution transaction and use fresh, attached ORM records. A code
             # reassigned to a different server/App/tenant is not this request's identity.
@@ -153,6 +170,26 @@ class MCPAppApi(Resource):
                 return response
         except MCPServerNotFoundError:
             return mcp_server_not_found_response()
+        except AppDeploymentSuspensionCheckError as exc:
+            return self._suspension_check_error_response(request_id, mcp_request, exc)
+
+    def _suspension_check_error_response(
+        self,
+        request_id: int | str | None,
+        mcp_request: mcp_types.ClientRequest | mcp_types.ClientNotification,
+        exc: AppDeploymentSuspensionCheckError,
+    ) -> Response:
+        if isinstance(mcp_request, mcp_types.ClientNotification):
+            return Response("", status=503, content_type="application/json")
+        response = helper.compact_generate_response(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "error": {"code": mcp_types.INTERNAL_ERROR, "message": str(exc)},
+            }
+        )
+        response.status_code = 503
+        return response
 
     def _protocol_version_error_response(self, request_id: int | str | None, header_value: str | None) -> Response:
         """Return a JSON-RPC error for an unsupported MCP-Protocol-Version header.

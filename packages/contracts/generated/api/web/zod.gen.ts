@@ -361,6 +361,18 @@ export const zConversationNotFoundError = zErrorResponse.and(
 )
 
 /**
+ * DeploymentSuspendedError
+ *
+ * The app has been suspended.
+ */
+export const zDeploymentSuspendedError = zErrorResponse.and(
+  z.object({
+    code: z.literal('deployment_suspended'),
+    status: z.literal(403),
+  }),
+)
+
+/**
  * EmailCodeError
  *
  * Email code is invalid or expired.
@@ -1312,6 +1324,18 @@ export const zFormPart = z.discriminatedUnion('type', [
   zFileListInput,
 ])
 
+/**
+ * ServiceUnavailableError
+ *
+ * App suspension status could not be verified. Please try again later.
+ */
+export const zServiceUnavailableError = zErrorResponse.and(
+  z.object({
+    code: z.literal('service_unavailable'),
+    status: z.literal(503),
+  }),
+)
+
 export const zShallowJsonValue = z
   .union([
     z.string(),
@@ -2017,7 +2041,6 @@ export const zSystemFeatureModel = z.object({
     workspace_logo: '',
   }),
   deployment_edition: zDeploymentEdition,
-  enable_app_deploy: z.boolean().default(false),
   enable_change_email: z.boolean().default(true),
   enable_creators_platform: z.boolean().default(false),
   enable_email_code_login: z.boolean().default(false),
@@ -2486,6 +2509,15 @@ export const zPostFormHumanInputV2ByFormTokenPath = z.object({
  * Approval accepted
  */
 export const zPostFormHumanInputV2ByFormTokenResponse = zWebAppHumanInputV2SubmitResponse
+
+export const zPostFormHumanInputV2ByFormTokenUploadTokenPath = z.object({
+  form_token: z.string(),
+})
+
+/**
+ * Upload grant issued
+ */
+export const zPostFormHumanInputV2ByFormTokenUploadTokenResponse = zHumanInputUploadTokenResponse
 
 export const zGetFormHumanInputByFormTokenPath = z.object({
   form_token: z.string(),

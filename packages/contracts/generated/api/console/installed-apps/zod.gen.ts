@@ -257,6 +257,18 @@ export const zNotChatAppError = zErrorResponse.and(
 )
 
 /**
+ * DeploymentSuspendedError
+ *
+ * The app has been suspended.
+ */
+export const zDeploymentSuspendedError = zErrorResponse.and(
+  z.object({
+    code: z.literal('deployment_suspended'),
+    status: z.literal(403),
+  }),
+)
+
+/**
  * RateLimitError
  *
  * Rate Limit Error
@@ -265,6 +277,18 @@ export const zRateLimitError = zErrorResponse.and(
   z.object({
     code: z.literal('rate_limit_error'),
     status: z.literal(429),
+  }),
+)
+
+/**
+ * ServiceUnavailableError
+ *
+ * App suspension status could not be verified. Please try again later.
+ */
+export const zServiceUnavailableError = zErrorResponse.and(
+  z.object({
+    code: z.literal('service_unavailable'),
+    status: z.literal(503),
   }),
 )
 

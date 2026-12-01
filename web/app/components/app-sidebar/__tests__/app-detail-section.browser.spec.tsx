@@ -32,7 +32,6 @@ async function renderSection({
   seedAccountProfileQuery(queryClient, { id: 'user-1' })
   seedSystemFeatures(queryClient, {
     rbac_enabled: rbacEnabled,
-    enable_app_deploy: false,
   })
   seedWorkspacePermissionsQuery(queryClient)
   queryClient.setQueryData(

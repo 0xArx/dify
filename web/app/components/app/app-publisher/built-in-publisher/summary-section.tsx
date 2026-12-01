@@ -39,6 +39,7 @@ type PublisherSummarySectionProps = Pick<
   isWorkflowApp?: boolean
   onEditVersion?: () => void
   published: boolean
+  suspensionNotice?: ReactNode
   upgradeHighlightStyle: CSSProperties
   versionInfo?: PublisherVersionInfo | null
 }
@@ -60,6 +61,7 @@ export function PublisherSummarySection({
   published,
   publishedAt,
   startNodeLimitExceeded = false,
+  suspensionNotice,
   upgradeHighlightStyle,
   versionInfo,
 }: PublisherSummarySectionProps) {
@@ -92,6 +94,7 @@ export function PublisherSummarySection({
   return (
     <div className="flex flex-col gap-3 p-4">
       {environmentTabs}
+      {suspensionNotice}
       <div className="flex items-start gap-1 px-1 py-0.5">
         <PublisherTimelineMarker position="top" />
         {!hasPublishedVersion ? (
@@ -242,7 +245,7 @@ export function PublisherSummarySection({
           </>
         )}
       </div>
-      <div className="flex items-center gap-1 py-0.5 pr-0.5 pl-1">
+      <div className="flex items-center gap-1 py-0.5 ps-1 pe-0.5">
         <PublisherTimelineMarker position="bottom" />
         <p role="status" className="min-w-0 flex-1 truncate system-xs-regular text-text-tertiary">
           {published ? (

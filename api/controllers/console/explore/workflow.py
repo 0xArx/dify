@@ -19,6 +19,10 @@ from controllers.console.explore.error import NotWorkflowAppError
 from controllers.console.explore.installed_app_admission import get_installed_app
 from controllers.console.flask_admission import console_account_admission
 from controllers.console.wraps import model_validate
+from controllers.web.error import (
+    AppDeploymentSuspendedError,
+    AppDeploymentSuspensionUnavailableError,
+)
 from controllers.web.error import InvokeRateLimitError as InvokeRateLimitHttpError
 from core.errors.error import (
     ModelCurrentlyNotSupportError,
@@ -33,6 +37,12 @@ from machinery.context import RequestContext
 from models.model import AppMode
 from services.account_errors import AccountNotFoundError
 from services.app_definition_query_service import AppDefinitionUnavailableError
+from services.errors.app import (
+    AppDeploymentSuspendedError as AppDeploymentSuspendedServiceError,
+)
+from services.errors.app import (
+    AppDeploymentSuspensionCheckError as AppDeploymentSuspensionCheckServiceError,
+)
 from services.errors.llm import InvokeRateLimitError
 from services.installed_app_access_service import InstalledAppRef
 from services.installed_app_generation_service import InstalledAppNotWorkflowError
@@ -46,6 +56,8 @@ register_response_schema_models(console_ns, SimpleResultResponse)
 @console_ns.route("/installed-apps/<uuid:installed_app_id>/workflows/run")
 class InstalledAppWorkflowRunApi(Resource):
     @error_responses(
+        AppDeploymentSuspendedError,
+        AppDeploymentSuspensionUnavailableError,
         CompletionRequestError,
         InvokeRateLimitHttpError,
         NotWorkflowAppError,
@@ -80,6 +92,10 @@ class InstalledAppWorkflowRunApi(Resource):
             raise NotWorkflowAppError() from None
         except AccountNotFoundError:
             raise UnauthorizedError("Account no longer exists.") from None
+        except AppDeploymentSuspendedServiceError as caught_error:
+            raise AppDeploymentSuspendedError() from caught_error
+        except AppDeploymentSuspensionCheckServiceError as caught_error:
+            raise AppDeploymentSuspensionUnavailableError() from caught_error
         except ProviderTokenNotInitError as ex:
             raise ProviderNotInitializeError(ex.description) from ex
         except QuotaExceededError as caught_error:

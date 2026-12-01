@@ -14,6 +14,7 @@ import {
   zConversationFirstMessageNotFoundError,
   zConversationNameRequiredError,
   zConversationNotFoundError,
+  zDeploymentSuspendedError,
   zInstalledAppNotFoundError,
   zInstalledAppUnavailableError,
   zInvalidCursorError,
@@ -30,6 +31,7 @@ import {
   zProviderNotSupportTextToSpeechError,
   zProviderQuotaExceededError,
   zRateLimitError,
+  zServiceUnavailableError,
   zSpeechToTextDisabledError,
   zUnsupportedAudioTypeError,
   zWebAppAccessUnavailableError,
@@ -177,12 +179,14 @@ export const post3 = oc
     access_denied: { status: 403, data: zAccessDeniedError },
     app_unavailable: { status: 400, data: zAppUnavailableError },
     completion_request_error: { status: 400, data: zCompletionRequestError },
+    deployment_suspended: { status: 403, data: zDeploymentSuspendedError },
     installed_app_not_found: { status: 404, data: zInstalledAppNotFoundError },
     model_currently_not_support: { status: 400, data: zModelCurrentlyNotSupportError },
     not_chat_app: { status: 400, data: zNotChatAppError },
     provider_not_initialize: { status: 400, data: zProviderNotInitializeError },
     provider_quota_exceeded: { status: 400, data: zProviderQuotaExceededError },
     rate_limit_error: { status: 429, data: zRateLimitError },
+    service_unavailable: { status: 503, data: zServiceUnavailableError },
     web_app_access_unavailable: { status: 503, data: zWebAppAccessUnavailableError },
   })
 
@@ -235,11 +239,13 @@ export const post5 = oc
     access_denied: { status: 403, data: zAccessDeniedError },
     app_unavailable: { status: 400, data: zAppUnavailableError },
     completion_request_error: { status: 400, data: zCompletionRequestError },
+    deployment_suspended: { status: 403, data: zDeploymentSuspendedError },
     installed_app_not_found: { status: 404, data: zInstalledAppNotFoundError },
     model_currently_not_support: { status: 400, data: zModelCurrentlyNotSupportError },
     not_completion_app: { status: 400, data: zNotCompletionAppError },
     provider_not_initialize: { status: 400, data: zProviderNotInitializeError },
     provider_quota_exceeded: { status: 400, data: zProviderQuotaExceededError },
+    service_unavailable: { status: 503, data: zServiceUnavailableError },
     web_app_access_unavailable: { status: 503, data: zWebAppAccessUnavailableError },
   })
 
@@ -426,12 +432,14 @@ export const get2 = oc
     app_more_like_this_disabled: { status: 403, data: zAppMoreLikeThisDisabledError },
     app_unavailable: { status: 400, data: zAppUnavailableError },
     completion_request_error: { status: 400, data: zCompletionRequestError },
+    deployment_suspended: { status: 403, data: zDeploymentSuspendedError },
     installed_app_not_found: { status: 404, data: zInstalledAppNotFoundError },
     message_not_found: { status: 404, data: zMessageNotFoundError },
     model_currently_not_support: { status: 400, data: zModelCurrentlyNotSupportError },
     not_completion_app: { status: 400, data: zNotCompletionAppError },
     provider_not_initialize: { status: 400, data: zProviderNotInitializeError },
     provider_quota_exceeded: { status: 400, data: zProviderQuotaExceededError },
+    service_unavailable: { status: 503, data: zServiceUnavailableError },
     web_app_access_unavailable: { status: 503, data: zWebAppAccessUnavailableError },
   })
 
@@ -690,12 +698,14 @@ export const post10 = oc
   .errors({
     access_denied: { status: 403, data: zAccessDeniedError },
     completion_request_error: { status: 400, data: zCompletionRequestError },
+    deployment_suspended: { status: 403, data: zDeploymentSuspendedError },
     installed_app_not_found: { status: 404, data: zInstalledAppNotFoundError },
     model_currently_not_support: { status: 400, data: zModelCurrentlyNotSupportError },
     not_workflow_app: { status: 400, data: zNotWorkflowAppError },
     provider_not_initialize: { status: 400, data: zProviderNotInitializeError },
     provider_quota_exceeded: { status: 400, data: zProviderQuotaExceededError },
     rate_limit_error: { status: 429, data: zRateLimitError },
+    service_unavailable: { status: 503, data: zServiceUnavailableError },
     web_app_access_unavailable: { status: 503, data: zWebAppAccessUnavailableError },
   })
 

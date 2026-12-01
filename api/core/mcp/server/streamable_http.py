@@ -12,7 +12,11 @@ from core.mcp import types as mcp_types
 from graphon.variables.input_entities import VariableEntity, VariableEntityType
 from models.model import App, AppMCPServer, AppMode, EndUser
 from services.app_generate_service import AppGenerateService
-from services.errors.app import TriggerWorkflowServiceModeUnavailableError
+from services.errors.app import (
+    AppDeploymentSuspendedError,
+    AppDeploymentSuspensionCheckError,
+    TriggerWorkflowServiceModeUnavailableError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +141,10 @@ def handle_mcp_request(
             case _:
                 return create_error_response(mcp_types.METHOD_NOT_FOUND, f"Method not found: {request_type.__name__}")
 
+    except AppDeploymentSuspendedError as e:
+        return create_error_response(-32000, str(e))
+    except AppDeploymentSuspensionCheckError:
+        raise
     except TriggerWorkflowServiceModeUnavailableError as e:
         return create_error_response(
             mcp_types.INVALID_REQUEST,

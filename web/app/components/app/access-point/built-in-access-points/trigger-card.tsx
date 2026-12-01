@@ -20,11 +20,13 @@ import { useAccessPointStatusLabel } from '../shared/use-access-point-status-lab
 function TriggerAccessPointItem({
   appId,
   canManageAccessPoint,
+  paused = false,
   trigger,
   triggerPlugins,
 }: {
   appId: string
   canManageAccessPoint: boolean
+  paused?: boolean
   trigger: WorkflowTriggerResponse
   triggerPlugins: TriggerWithProvider[]
 }) {
@@ -73,6 +75,7 @@ function TriggerAccessPointItem({
       triggerType={trigger.trigger_type}
       providerName={trigger.provider_name ?? undefined}
       enabled={enabled}
+      paused={paused}
       canManageAccessPoint={canManageAccessPoint}
       triggerPlugins={triggerPlugins}
       onEnabledChange={handleEnabledChange}
@@ -85,6 +88,7 @@ type TriggerAccessPointCardProps = {
   availability: 'available' | 'loading' | 'unavailable'
   canManageAccessPoint: boolean
   highlighted?: boolean
+  paused?: boolean
 }
 
 export function TriggerAccessPointCard({
@@ -92,6 +96,7 @@ export function TriggerAccessPointCard({
   availability,
   canManageAccessPoint,
   highlighted,
+  paused = false,
 }: TriggerAccessPointCardProps) {
   const { t } = useTranslation(['appOverview', 'deployments', 'navigation'])
   const { data: response, isLoading } = useQuery(
@@ -105,9 +110,10 @@ export function TriggerAccessPointCard({
   const triggers = useMemo(() => response?.data ?? [], [response?.data])
   const loading = availability === 'loading' || isLoading
   const active = availability === 'available' && !loading
-  const status = loading ? 'loading' : active ? 'inService' : 'unavailable'
-  const statusLabel = useAccessPointStatusLabel(status)
   const enabledCount = triggers.filter((trigger) => trigger.status === 'enabled').length
+  const showPaused = active && paused && enabledCount > 0
+  const status = loading ? 'loading' : !active ? 'unavailable' : showPaused ? 'paused' : 'inService'
+  const statusLabel = useAccessPointStatusLabel(status)
 
   useEffect(() => {
     if (!triggers.length) return
@@ -133,7 +139,7 @@ export function TriggerAccessPointCard({
       status={status}
       statusLabel={statusLabel}
       highlighted={highlighted}
-      showStatus={!active}
+      showStatus={!active || showPaused}
     >
       <TriggerAccessPointList
         loading={loading}
@@ -146,6 +152,7 @@ export function TriggerAccessPointCard({
             key={trigger.id}
             appId={appInfo.id}
             canManageAccessPoint={canManageAccessPoint}
+            paused={paused}
             trigger={trigger}
             triggerPlugins={triggerPlugins}
           />

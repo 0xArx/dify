@@ -22,9 +22,14 @@ function EnvironmentTriggerItem({
   appId,
   environmentId,
   canManageAccessPoint,
+  paused = false,
   trigger,
   triggerPlugins,
-}: EnvironmentProps & { trigger: EnvironmentTrigger; triggerPlugins: TriggerWithProvider[] }) {
+}: EnvironmentProps & {
+  paused?: boolean
+  trigger: EnvironmentTrigger
+  triggerPlugins: TriggerWithProvider[]
+}) {
   const { t } = useTranslation(['common'])
   const queryClient = useQueryClient()
   const nodeId = trigger.node_id ?? ''
@@ -56,6 +61,7 @@ function EnvironmentTriggerItem({
       triggerType={trigger.trigger_type}
       providerName={trigger.provider_name}
       enabled={status === 'enabled'}
+      paused={paused}
       canManageAccessPoint={canManageAccessPoint}
       triggerPlugins={triggerPlugins}
       onEnabledChange={(nextEnabled) =>
@@ -73,7 +79,8 @@ export function EnvironmentTriggerCard({
   environmentId,
   canManageAccessPoint,
   highlighted,
-}: EnvironmentProps & { highlighted?: boolean }) {
+  paused = false,
+}: EnvironmentProps & { highlighted?: boolean; paused?: boolean }) {
   const { t } = useTranslation(['common', 'deployments', 'navigation'])
   const queryClient = useQueryClient()
   const access = consoleQuery.enterprise.appDeploy.accessService
@@ -109,7 +116,9 @@ export function EnvironmentTriggerCard({
     : unavailable
       ? 'unavailable'
       : enabled
-        ? 'inService'
+        ? paused
+          ? 'paused'
+          : 'inService'
         : 'disabled'
   const statusLabel = useAccessPointStatusLabel(status)
 
@@ -141,6 +150,7 @@ export function EnvironmentTriggerCard({
             appId={appId}
             environmentId={environmentId}
             canManageAccessPoint={canManageAccessPoint}
+            paused={paused}
             trigger={trigger}
             triggerPlugins={triggerPlugins}
           />

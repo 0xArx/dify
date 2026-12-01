@@ -197,6 +197,11 @@ export type ConversationRenamePayload = (
 
 export type DeploymentEdition = 'CLOUD' | 'COMMUNITY' | 'ENTERPRISE'
 
+export type DeploymentSuspendedError = ErrorResponse & {
+  code: 'deployment_suspended'
+  status: 403
+}
+
 export type EmailCodeError = ErrorResponse & {
   code: 'email_code_error'
   status: 400
@@ -1179,6 +1184,11 @@ export type SelectInputConfig = {
   type?: 'select'
 }
 
+export type ServiceUnavailableError = ErrorResponse & {
+  code: 'service_unavailable'
+  status: 503
+}
+
 export type ShallowJsonValue =
   | string
   | number
@@ -1240,7 +1250,6 @@ export type SystemFeatureModel = {
   agent_tracing_api_collection_enabled: boolean
   branding: BrandingModel
   deployment_edition: DeploymentEdition
-  enable_app_deploy: boolean
   enable_change_email: boolean
   enable_creators_platform: boolean
   enable_email_code_login: boolean
@@ -1569,9 +1578,11 @@ export type PostChatMessagesErrors = {
     | ProviderQuotaExceededError
     | ErrorResponse
   401: ErrorResponse
+  403: DeploymentSuspendedError | ErrorResponse
   404: ErrorResponse
   429: RateLimitError | ErrorResponse
   500: ErrorResponse
+  503: ServiceUnavailableError | ErrorResponse
   default: ErrorResponse
 }
 
@@ -1627,8 +1638,10 @@ export type PostCompletionMessagesErrors = {
     | ProviderQuotaExceededError
     | ErrorResponse
   401: ErrorResponse
+  403: DeploymentSuspendedError | ErrorResponse
   404: ErrorResponse
   500: ErrorResponse
+  503: ServiceUnavailableError | ErrorResponse
   default: ErrorResponse
 }
 
@@ -2123,6 +2136,32 @@ export type PostFormHumanInputV2ByFormTokenResponses = {
 export type PostFormHumanInputV2ByFormTokenResponse =
   PostFormHumanInputV2ByFormTokenResponses[keyof PostFormHumanInputV2ByFormTokenResponses]
 
+export type PostFormHumanInputV2ByFormTokenUploadTokenData = {
+  body?: never
+  path: {
+    form_token: string
+  }
+  query?: never
+  url: '/form/human-input/v2/{form_token}/upload-token'
+}
+
+export type PostFormHumanInputV2ByFormTokenUploadTokenErrors = {
+  403: InvalidUploadTokenError | ErrorResponse
+  409: AlreadySubmittedError | ErrorResponse
+  410: ExpiredError | ErrorResponse
+  default: ErrorResponse
+}
+
+export type PostFormHumanInputV2ByFormTokenUploadTokenError =
+  PostFormHumanInputV2ByFormTokenUploadTokenErrors[keyof PostFormHumanInputV2ByFormTokenUploadTokenErrors]
+
+export type PostFormHumanInputV2ByFormTokenUploadTokenResponses = {
+  200: HumanInputUploadTokenResponse
+}
+
+export type PostFormHumanInputV2ByFormTokenUploadTokenResponse =
+  PostFormHumanInputV2ByFormTokenUploadTokenResponses[keyof PostFormHumanInputV2ByFormTokenUploadTokenResponses]
+
 export type GetFormHumanInputByFormTokenData = {
   body?: never
   path: {
@@ -2471,9 +2510,10 @@ export type GetMessagesByMessageIdMoreLikeThisErrors = {
     | ProviderQuotaExceededError
     | ErrorResponse
   401: ErrorResponse
-  403: AppMoreLikeThisDisabledError | ErrorResponse
+  403: AppMoreLikeThisDisabledError | DeploymentSuspendedError | ErrorResponse
   404: ErrorResponse
   500: ErrorResponse
+  503: ServiceUnavailableError | ErrorResponse
   default: ErrorResponse
 }
 
@@ -2899,10 +2939,11 @@ export type PostWorkflowsRunErrors = {
     | ProviderQuotaExceededError
     | ErrorResponse
   401: ErrorResponse
-  403: TriggerWorkflowServiceModeUnavailableError | ErrorResponse
+  403: DeploymentSuspendedError | TriggerWorkflowServiceModeUnavailableError | ErrorResponse
   404: ErrorResponse
   429: RateLimitError | ErrorResponse
   500: ErrorResponse
+  503: ServiceUnavailableError | ErrorResponse
   default: ErrorResponse
 }
 

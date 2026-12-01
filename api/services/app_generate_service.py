@@ -24,6 +24,7 @@ from enums import DeploymentEdition, QuotaType
 from extensions.otel import AppGenerateHandler, trace_span
 from models.model import Account, App, AppMode, EndUser
 from models.workflow import Workflow
+from services.enterprise.app_deploy_suspension import ensure_built_in_not_suspended
 from services.errors.app import (
     QuotaExceededError,
     TriggerWorkflowServiceModeUnavailableError,
@@ -45,6 +46,15 @@ _MANUAL_WORKFLOW_INVOKE_SOURCES = frozenset(
         InvokeFrom.OPENAPI,
         InvokeFrom.SERVICE_API,
         InvokeFrom.WEB_APP,
+    }
+)
+_BUILT_IN_SUSPENSION_INVOKE_SOURCES = frozenset(
+    {
+        InvokeFrom.SERVICE_API,
+        InvokeFrom.OPENAPI,
+        InvokeFrom.WEB_APP,
+        InvokeFrom.EXPLORE,
+        InvokeFrom.TRIGGER,
     }
 )
 
@@ -118,6 +128,9 @@ class AppGenerateService:
         :param streaming: streaming
         :return:
         """
+        if invoke_from in _BUILT_IN_SUSPENSION_INVOKE_SOURCES:
+            ensure_built_in_not_suspended(tenant_id=app_model.tenant_id, app_id=app_model.id)
+
         return cls._run_with_guardrails(
             app_model=app_model,
             streaming=streaming,

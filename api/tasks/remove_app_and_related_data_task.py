@@ -55,6 +55,7 @@ from models.workflow import (
 from repositories.factory import DifyAPIRepositoryFactory
 from services.api_token_service import ApiTokenCache
 from services.app_storage_cleanup_service import cleanup_app_storage
+from services.enterprise.app_deploy_suspension import complete_app_deletion
 
 logger = logging.getLogger(__name__)
 
@@ -106,15 +107,43 @@ def _schedule_app_network_access_group_binding_cleanup(tenant_id: str, app_id: s
     )
 
 
+@shared_task(queue="app_deletion", bind=True, max_retries=24)
+def cleanup_enterprise_app_deploy_suspension_task(self, tenant_id: str, app_id: str) -> None:
+    """Reliably notify Enterprise to clean up built-in suspension rows after app deletion commits."""
+
+    if dify_config.DEPLOYMENT_EDITION != DeploymentEdition.ENTERPRISE:
+        return
+    try:
+        complete_app_deletion(tenant_id=tenant_id, app_id=app_id)
+    except Exception as e:
+        countdown = _network_access_binding_cleanup_retry_delay(self.request.retries)
+        logger.exception(
+            "Failed to clean up Enterprise app deploy built-in suspension",
+            extra={"tenant_id": tenant_id, "app_id": app_id, "retry_countdown": countdown},
+        )
+        raise self.retry(exc=e, countdown=countdown) from e
+
+
+def _schedule_enterprise_app_deploy_suspension_cleanup(tenant_id: str, app_id: str) -> None:
+    """Schedule Enterprise built-in suspension cleanup independently so outages cannot block local cleanup."""
+
+    if dify_config.DEPLOYMENT_EDITION != DeploymentEdition.ENTERPRISE:
+        return
+    cleanup_enterprise_app_deploy_suspension_task.apply_async(
+        kwargs={"tenant_id": tenant_id, "app_id": app_id},
+    )
+
+
 @shared_task(queue="app_deletion", bind=True, max_retries=3)
 def remove_app_and_related_data_task(self, tenant_id: str, app_id: str):
     logger.info(click.style(f"Start deleting app and related data: {tenant_id}:{app_id}", fg="green"))
     start_at = time.perf_counter()
     try:
         # AppService publishes this task after the App transaction commits.
-        # Schedule the independent high-retry SaaS cleanup before legacy local
-        # cleanup so a later local failure cannot strand the binding.
+        # Schedule independent high-retry external cleanups before legacy local
+        # cleanup so neither external outages nor later local failures can strand cleanup.
         _schedule_app_network_access_group_binding_cleanup(tenant_id, app_id)
+        _schedule_enterprise_app_deploy_suspension_cleanup(tenant_id, app_id)
         # Preserve ownership records until storage cleanup succeeds, so retries
         # can still locate files. External I/O runs outside DB transactions.
         cleanup_app_storage(tenant_id, app_id)

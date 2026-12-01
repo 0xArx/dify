@@ -140,9 +140,19 @@ export type NotChatAppError = ErrorResponse & {
   status: 400
 }
 
+export type DeploymentSuspendedError = ErrorResponse & {
+  code: 'deployment_suspended'
+  status: 403
+}
+
 export type RateLimitError = ErrorResponse & {
   code: 'rate_limit_error'
   status: 429
+}
+
+export type ServiceUnavailableError = ErrorResponse & {
+  code: 'service_unavailable'
+  status: 503
 }
 
 export type SimpleResultResponse = {
@@ -1115,10 +1125,10 @@ export type PostInstalledAppsByInstalledAppIdChatMessagesErrors = {
     | ProviderNotInitializeError
     | ProviderQuotaExceededError
     | ErrorResponse
-  403: AccessDeniedError | ErrorResponse
+  403: AccessDeniedError | DeploymentSuspendedError | ErrorResponse
   404: InstalledAppNotFoundError | ErrorResponse
   429: RateLimitError | ErrorResponse
-  503: WebAppAccessUnavailableError | ErrorResponse
+  503: ServiceUnavailableError | WebAppAccessUnavailableError | ErrorResponse
   default: ErrorResponse
 }
 
@@ -1180,9 +1190,9 @@ export type PostInstalledAppsByInstalledAppIdCompletionMessagesErrors = {
     | ProviderNotInitializeError
     | ProviderQuotaExceededError
     | ErrorResponse
-  403: AccessDeniedError | ErrorResponse
+  403: AccessDeniedError | DeploymentSuspendedError | ErrorResponse
   404: InstalledAppNotFoundError | ErrorResponse
-  503: WebAppAccessUnavailableError | ErrorResponse
+  503: ServiceUnavailableError | WebAppAccessUnavailableError | ErrorResponse
   default: ErrorResponse
 }
 
@@ -1457,9 +1467,9 @@ export type GetInstalledAppsByInstalledAppIdMessagesByMessageIdMoreLikeThisError
     | ProviderNotInitializeError
     | ProviderQuotaExceededError
     | ErrorResponse
-  403: AccessDeniedError | AppMoreLikeThisDisabledError | ErrorResponse
+  403: AccessDeniedError | AppMoreLikeThisDisabledError | DeploymentSuspendedError | ErrorResponse
   404: InstalledAppNotFoundError | MessageNotFoundError | ErrorResponse
-  503: WebAppAccessUnavailableError | ErrorResponse
+  503: ServiceUnavailableError | WebAppAccessUnavailableError | ErrorResponse
   default: ErrorResponse
 }
 
@@ -1700,10 +1710,10 @@ export type PostInstalledAppsByInstalledAppIdWorkflowsRunErrors = {
     | ProviderNotInitializeError
     | ProviderQuotaExceededError
     | ErrorResponse
-  403: AccessDeniedError | ErrorResponse
+  403: AccessDeniedError | DeploymentSuspendedError | ErrorResponse
   404: InstalledAppNotFoundError | ErrorResponse
   429: RateLimitError | ErrorResponse
-  503: WebAppAccessUnavailableError | ErrorResponse
+  503: ServiceUnavailableError | WebAppAccessUnavailableError | ErrorResponse
   default: ErrorResponse
 }
 

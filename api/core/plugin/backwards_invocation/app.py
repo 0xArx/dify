@@ -89,6 +89,9 @@ class PluginAppBackwardsInvocation(BaseBackwardsInvocation):
         invoke app
         """
         app = cls._get_app(app_id, tenant_id)
+        from services.enterprise.app_deploy_suspension import ensure_built_in_not_suspended
+
+        ensure_built_in_not_suspended(tenant_id=app.tenant_id, app_id=app.id)
         if not user_id:
             user = end_users.get_or_create_end_user(app.tenant_id, app.id, None)
         else:
