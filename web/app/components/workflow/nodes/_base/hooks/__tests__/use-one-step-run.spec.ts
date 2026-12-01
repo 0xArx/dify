@@ -10,6 +10,7 @@ import {
   createStartNode,
 } from '@/app/components/workflow/__tests__/fixtures'
 import { renderWorkflowFlowHook as renderHook } from '@/app/components/workflow/__tests__/workflow-test-env'
+import { useNodeDataUpdate } from '@/app/components/workflow/hooks/use-node-data-update'
 import {
   BlockEnum,
   InputVarType,
@@ -19,6 +20,8 @@ import {
 import { toast } from '@/app/notifications'
 import { AppToaster } from '@/app/notifications/app-toaster'
 import { consoleClient } from '@/service/console'
+import { createHttpError } from '@/service/http-error'
+import { createDeferred } from '@/test/deferred'
 import useOneStepRun from '../use-one-step-run'
 
 const mockHitlIm = vi.hoisted(() => ({ enabled: true }))
@@ -159,6 +162,91 @@ describe('useOneStepRun single-run input vars', () => {
     )
   })
 
+  it('does not submit twice or let a prior binding overwrite the current execution', async () => {
+    const resource = {
+      kind: 'app',
+      appId: 'app-id',
+      mode: 'workflow',
+      collaborationEnabled: false,
+    } as const
+    const first: ExternalAgentWorkflowPreviewNodeData = {
+      type: BlockEnum.AgentV2,
+      title: 'External agent',
+      desc: '',
+      version: '2',
+      agent_node_kind: 'external_a2a',
+      agent_binding: {
+        binding_type: 'roster_agent',
+        agent_id: 'agent-1',
+        binding_epoch: 'epoch-1',
+      },
+      agent_task: 'Review',
+    }
+    const next: ExternalAgentWorkflowPreviewNodeData = {
+      ...first,
+      agent_binding: {
+        binding_type: 'roster_agent',
+        agent_id: 'agent-2',
+        binding_epoch: 'epoch-2',
+      },
+    }
+    const firstResponse = createDeferred<Awaited<ReturnType<typeof runExternal>>>()
+    runExternal
+      .mockReset()
+      .mockReturnValueOnce(firstResponse.promise)
+      .mockResolvedValueOnce({
+        id: 'execution-2',
+        status: 'paused',
+        process_data: { external_invocation_id: 'invocation-2' },
+      })
+    const { result, rerender } = renderHook(
+      ({ data }) => ({
+        run: useOneStepRun({
+          id: 'external',
+          resource,
+          data,
+          defaultRunInputData: {},
+          isRunAfterSingleRun: true,
+          isPaused: false,
+        }),
+        flow: useReactFlow(),
+        ...useNodeDataUpdate(),
+      }),
+      {
+        resource,
+        nodes: [createNode({ id: 'external', data: first })],
+        initialProps: { data: first },
+      },
+    )
+
+    let firstRun: Promise<unknown> | undefined
+    await act(async () => {
+      firstRun = result.current.run.handleRun({})
+      await expect(result.current.run.handleRun({})).resolves.toBe(false)
+    })
+    expect(runExternal).toHaveBeenCalledTimes(1)
+
+    act(() => result.current.handleNodeDataUpdate({ id: 'external', data: next }))
+    rerender({ data: next })
+    await act(async () => {
+      await result.current.run.handleRun({})
+      firstResponse.resolve({
+        id: 'execution-1',
+        status: 'succeeded',
+        process_data: { external_invocation_id: 'invocation-1' },
+      })
+      await firstRun
+    })
+
+    expect(runExternal).toHaveBeenCalledTimes(2)
+    expect(result.current.run.runResult?.id).toBe('execution-2')
+    expect(result.current.flow.getNode('external')?.data).toMatchObject({
+      agent_binding: next.agent_binding,
+      _singleRunningStatus: NodeRunningStatus.Paused,
+      _externalSingleRunExecutionId: 'execution-2',
+    })
+  })
+
   it('uses value_type when the variable cannot be resolved from output vars', () => {
     const { result } = renderUseOneStepRun()
 
@@ -258,6 +346,27 @@ describe('useOneStepRun single-run input vars', () => {
       expect(await screen.findByText('Trigger rejected')).toBeInTheDocument()
       expect(notifyError).toHaveBeenCalledExactlyOnceWith('Trigger rejected')
       expect(store.getState().isListening).toBe(false)
+    },
+  )
+
+  it.each([BlockEnum.TriggerSchedule, BlockEnum.TriggerWebhook, BlockEnum.TriggerPlugin])(
+    'reports a %s request failure once',
+    async (type) => {
+      runTrigger.mockRejectedValueOnce(
+        createHttpError(
+          { status: 400, statusText: '', headers: new Headers() },
+          { message: 'Trigger misconfigured' },
+        ),
+      )
+      const notifyError = vi.spyOn(toast, 'error')
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const { result } = renderUseOneStepRun(type)
+
+      await act(async () => {
+        expect(await result.current.handleRun({})).toBe(false)
+      })
+
+      expect(notifyError).toHaveBeenCalledExactlyOnceWith('Trigger misconfigured')
     },
   )
 

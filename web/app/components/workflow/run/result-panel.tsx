@@ -19,6 +19,7 @@ import { ExternalAgentCaptureRow } from './external-agent-capture-row'
 import { ExternalTraceRow } from './external-trace-row'
 import MetaData from './meta'
 import StatusPanel from './status'
+import { getRunStatusPresentation } from './status-presentation'
 
 export type ResultPanelProps = {
   nodeInfo?: NodeTracing
@@ -45,10 +46,11 @@ export type ResultPanelProps = {
   isListening?: boolean
   workflowRunId?: string
   externalTrace?: ExternalTraceSource
-  externalAgentCaptureSource?: ExternalAgentCaptureSource
   externalInvocationId?: string
   external_wait?: boolean
   human_input_wait?: boolean
+  liveExternalWait?: boolean
+  externalAgentCaptureSource?: ExternalAgentCaptureSource
   onOpenTracingTab?: () => void
   handleShowIterationResultList?: (detail: NodeTracing[][], iterDurationMap: any) => void
   handleShowLoopResultList?: (detail: NodeTracing[][], loopDurationMap: any) => void
@@ -78,10 +80,11 @@ const ResultPanel: FC<ResultPanelProps> = ({
   isListening = false,
   workflowRunId,
   externalTrace,
-  externalAgentCaptureSource,
   externalInvocationId,
   external_wait,
   human_input_wait,
+  liveExternalWait = true,
+  externalAgentCaptureSource,
   onOpenTracingTab,
   handleShowIterationResultList,
   handleShowLoopResultList,
@@ -95,15 +98,18 @@ const ResultPanel: FC<ResultPanelProps> = ({
   const isAgentNode = nodeInfo?.node_type === BlockEnum.Agent && !!nodeInfo?.agentLog?.length
   const isToolNode = nodeInfo?.node_type === BlockEnum.Tool && !!nodeInfo?.agentLog?.length
   const isExternalWait = external_wait || (Boolean(externalInvocationId) && status === 'paused')
-  const displayStatus =
-    status === 'paused' && isExternalWait && !human_input_wait ? 'running' : status
+  const { displayStatus, staticExternalWait } = getRunStatusPresentation({
+    status,
+    externalWait: isExternalWait,
+    humanInputWait: human_input_wait,
+    liveExternalWait,
+  })
 
   return (
     <div className="bg-components-panel-bg py-2">
       <div className="px-4 py-2">
         <StatusPanel
           status={status}
-          displayStatus={displayStatus}
           time={elapsed_time}
           tokens={total_tokens}
           error={error}
@@ -111,8 +117,9 @@ const ResultPanel: FC<ResultPanelProps> = ({
           isListening={isListening}
           workflowRunId={workflowRunId}
           onOpenTracingTab={onOpenTracingTab}
-          external_wait={isExternalWait}
-          human_input_wait={human_input_wait}
+          externalWait={isExternalWait}
+          humanInputWait={human_input_wait}
+          liveExternalWait={liveExternalWait}
           preserveUnknownTokens={Boolean(externalInvocationId)}
         />
       </div>
@@ -200,6 +207,7 @@ const ResultPanel: FC<ResultPanelProps> = ({
           tokens={total_tokens}
           steps={steps}
           showSteps={showSteps}
+          staticExternalWait={staticExternalWait}
           preserveUnknownTokens={Boolean(externalInvocationId)}
         >
           {externalTrace && <ExternalTraceRow source={externalTrace} />}

@@ -3,7 +3,7 @@
 from sqlalchemy.orm import Session, sessionmaker
 
 from configs import dify_config
-from repositories.app.agent_app_repository import AgentAppRepository
+from repositories.agent.agent_app_repository import AgentAppRepository
 from repositories.app.console_repository import ConsoleAppRepository
 from repositories.knowledge.dataset_repository import SQLAlchemyDatasetRepository
 from repositories.model_billing_dependency_repository import ModelBillingDependencyRepository
@@ -29,7 +29,9 @@ from services.model_billing_migration_inventory_gateway import (
 )
 
 
-def build_model_billing_dependencies(*, database_client: sessionmaker[Session]) -> ModelBillingDependencyInventory:
+def build_model_billing_dependencies(
+    *, database_client: sessionmaker[Session], datasets: SQLAlchemyDatasetRepository
+) -> ModelBillingDependencyInventory:
     records = ModelBillingDependencyRepository(session_factory=database_client)
     return ModelBillingDependencyInventory(
         documents=CompositeModelDependencyDocuments(
@@ -39,9 +41,7 @@ def build_model_billing_dependencies(*, database_client: sessionmaker[Session]) 
                     session_factory=database_client,
                     stage_evaluation_cleanup=EvaluationService.stage_target_evaluation_cleanup,
                 ).collect_model_dependency_documents,
-                KnowledgeModelDependencyDocuments(
-                    datasets=SQLAlchemyDatasetRepository(session_factory=database_client)
-                ).collect,
+                KnowledgeModelDependencyDocuments(datasets=datasets).collect,
                 records.collect_model_dependency_documents,
             )
         ),

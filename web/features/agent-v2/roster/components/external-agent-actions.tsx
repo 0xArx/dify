@@ -132,7 +132,7 @@ function EditAgentInfo({
               />
               <span
                 aria-hidden
-                className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#1a2133]/60 opacity-0 transition-opacity group-hover/icon:opacity-100 group-focus-visible/icon:opacity-100 motion-reduce:transition-none"
+                className="pointer-events-none absolute inset-0 flex items-center justify-center bg-background-overlay-alt opacity-0 transition-opacity group-hover/icon:opacity-100 group-focus-visible/icon:opacity-100 motion-reduce:transition-none"
               >
                 <span className="i-ri-edit-line size-5 text-text-primary-on-surface" />
               </span>
@@ -214,6 +214,7 @@ function EditAgentInfoLoader({
   onSubmit: (base: ExternalAgentAssetResponse, fields: AgentInfo) => void
   onReset: () => void
 }) {
+  const { t } = useTranslation(['agentRoster', 'common'])
   const detail = useQuery(
     consoleQuery.externalAgents.byAgentId.get.queryOptions({
       input: { params: { agent_id: agentId } },
@@ -227,8 +228,29 @@ function EditAgentInfoLoader({
       activeRef.current = false
     }
   }, [])
-  if (!detail.data)
-    return <DialogBody>{detail.isPending && <LoadingPlaceholder className="h-40" />}</DialogBody>
+  if (!detail.data) {
+    return (
+      <DialogBody>
+        {detail.isLoadingError ? (
+          <Alert type="error">
+            <AlertTitle>{t(($) => $['roster.loadingError'])}</AlertTitle>
+            <AlertActions>
+              <Button
+                variant="secondary"
+                size="small"
+                loading={detail.isFetching}
+                onClick={() => void detail.refetch()}
+              >
+                {t(($) => $['operation.retry'], { ns: 'common' })}
+              </Button>
+            </AlertActions>
+          </Alert>
+        ) : (
+          <LoadingPlaceholder className="h-40" />
+        )}
+      </DialogBody>
+    )
+  }
   return (
     <EditAgentInfo
       key={reload}

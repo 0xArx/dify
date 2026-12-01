@@ -5,6 +5,7 @@ import { InputVarType, WorkflowRunningStatus } from '@/app/components/workflow/t
 import { toast } from '@/app/notifications'
 import { captureAppAccessScope, handleAppAccessError } from '@/features/app-access-error/state'
 import { useParams, usePathname } from '@/next/navigation'
+import { createHttpError } from '@/service/http-error'
 import { renderHookWithConsoleQuery } from '@/test/console/query-data'
 import {
   createHumanInputFormFixture,
@@ -1059,7 +1060,7 @@ describe('useChat', () => {
       ])
     })
 
-    it('should retain the streamed answer and original settlement when history fails', async () => {
+    it('should retain the streamed answer and original settlement and report a failed history refresh', async () => {
       const historyError = new Response(null, { status: 503 })
       const onGetConversationMessages = vi.fn().mockRejectedValue(historyError)
       const onGetSuggestedQuestions = vi.fn()
@@ -1097,7 +1098,41 @@ describe('useChat', () => {
       expect(onGetSuggestedQuestions).not.toHaveBeenCalled()
       expect(onConversationComplete).not.toHaveBeenCalled()
       expect(onSendSettled).toHaveBeenCalledExactlyOnceWith(undefined)
-      expect(toast.error).not.toHaveBeenCalled()
+      // A history refresh that fails outside the request layer still tells the user.
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith('requestErrors.generic.unknown')
+    })
+
+    it('reports a failed history refresh request with its server message', async () => {
+      const onGetConversationMessages = vi
+        .fn()
+        .mockRejectedValue(
+          createHttpError(
+            { status: 429, statusText: '', headers: new Headers() },
+            { message: 'Too many requests' },
+          ),
+        )
+      const { result } = renderHookWithConsoleQuery(() =>
+        useChat({ suggested_questions_after_answer: { enabled: true } } as ChatConfig),
+      )
+
+      act(() => {
+        result.current.handleSend(
+          streams.sender('chat-messages'),
+          { query: 'test' },
+          { onGetConversationMessages, onGetSuggestedQuestions: vi.fn() },
+        )
+      })
+      const callbacks = vi.mocked(ssePost).mock.calls[0]![2] as HookCallbacks
+      await act(async () => {
+        callbacks.onData('Streamed answer', true, {
+          messageId: 'answer-1',
+          conversationId: 'conversation-1',
+        })
+        await callbacks.onCompleted()
+      })
+
+      expect(result.current.chatList.at(-1)?.content).toBe('Streamed answer')
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith('Too many requests')
     })
 
     it.each(['denied', 'navigation', 'new request', 'stop', 'unmount'] as const)(
@@ -2840,7 +2875,7 @@ describe('useChat', () => {
     })
 
     it.each(['rejection', 'throw'] as const)(
-      'should finish stopping locally after a service %s',
+      'should finish stopping locally and report the failed stop after a service %s',
       async (failure) => {
         const error = new Error('Stop request failed')
         const stopChat = vi.fn(() => {
@@ -2863,7 +2898,8 @@ describe('useChat', () => {
 
         expect(result.current.isResponding).toBe(false)
         expect(controller.abort).toHaveBeenCalledOnce()
-        expect(toast.error).not.toHaveBeenCalled()
+        // The response stops locally, and the failed stop request is still reported.
+        expect(toast.error).toHaveBeenCalledExactlyOnceWith('requestErrors.generic.unknown')
         unmount()
       },
     )
@@ -2907,6 +2943,41 @@ describe('useChat', () => {
         expect(toast.error).not.toHaveBeenCalled()
       },
     )
+
+    it.each([
+      [
+        'the translated reason',
+        createHttpError(new Response(null, { status: 404 }), {
+          code: 'conversation_not_found',
+          message: 'Server says why',
+        }),
+        'appDebug.operation.stopResponding: requestErrors.code.conversation_not_found',
+      ],
+      [
+        'the localized fallback',
+        new Error('Stop request failed'),
+        'appDebug.operation.stopResponding: common.api.actionFailed',
+      ],
+    ])('should report %s when a new agent cannot stop', async (_case, error, message) => {
+      const stopChat = vi.fn(() => Promise.reject(error))
+      const { result } = renderHookWithConsoleQuery(() =>
+        useChat(undefined, undefined, undefined, stopChat, undefined, undefined, undefined, {
+          isNewAgent: true,
+        }),
+      )
+      act(() => {
+        result.current.handleSend(streams.sender('chat-messages'), { query: 'test' }, {})
+      })
+      const callbacks = vi.mocked(ssePost).mock.calls[0]![2] as HookCallbacks
+      await act(async () => {
+        callbacks.onWorkflowStarted({ task_id: 'task-123' })
+        await result.current.handleStop()
+      })
+
+      expect(stopChat).toHaveBeenCalledWith('task-123')
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(message)
+      expect(result.current.isResponding).toBe(true)
+    })
 
     it('clears messages and suggested questions when restarting', async () => {
       const cb = vi.fn()

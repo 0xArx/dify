@@ -622,10 +622,11 @@ class DifyExternalWorkflowWake:
         frozen inputs and metadata. Replay replaces totals without another Send;
         unavailable usage cannot change business status or inferred token use.
         """
-        from core.repositories import DifyCoreRepositoryFactory
         from graphon.entities import WorkflowNodeExecution
         from models.account import Account
         from models.workflow import WorkflowNodeExecutionTriggeredFrom
+        from repositories.workflow.factory import WorkflowRepositoryFactory
+        from services.file_adapters import build_file_service
         from services.workflow_draft_variable_service import DraftVariableSaver
 
         job = invocation.job.get("_node_debug")
@@ -715,9 +716,13 @@ class DifyExternalWorkflowWake:
                 .limit(1)
             )
             account = session.get(Account, scope.initiator_id)
-            if latest == row.id and account is not None and not finalized:
+            if account is None:
+                return True
+            files = build_file_service(session_factory=self._sessions)
+            if latest == row.id and not finalized:
                 DraftVariableSaver(
                     session=session,
+                    files=files,
                     tenant_id=scope.tenant_id,
                     app_id=app_id,
                     node_id=row.node_id,
@@ -728,14 +733,13 @@ class DifyExternalWorkflowWake:
                     process_data={"external_invocation_id": invocation.id},
                     outputs=outputs,
                 )
-            if account is None:
-                return True
-            repository = DifyCoreRepositoryFactory.create_workflow_node_execution_repository(
+            repository = WorkflowRepositoryFactory.create_workflow_node_execution_repository(
                 session_factory=self._sessions,
                 tenant_id=scope.tenant_id,
                 user=account,
                 app_id=app_id,
                 triggered_from=WorkflowNodeExecutionTriggeredFrom.SINGLE_STEP,
+                files=files,
             )
             terminal = WorkflowNodeExecution(
                 id=row.id,

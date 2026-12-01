@@ -462,7 +462,7 @@ def test_tool_trace_creates_span(trace_instance: AliyunDataTrace, monkeypatch: p
 
 def test_get_workflow_node_executions_requires_app_id(trace_instance: AliyunDataTrace):
     trace_info = _make_workflow_trace_info(metadata={"conversation_id": "c"})
-    with pytest.raises(ValueError, match="No app_id found in trace_info metadata"):
+    with pytest.raises(ValueError, match="No app_id found in workflow trace metadata"):
         trace_instance.get_workflow_node_executions(trace_info)
 
 
@@ -473,14 +473,14 @@ def test_get_workflow_node_executions_builds_repo_and_fetches(
 
     account = object()
     monkeypatch.setattr(trace_instance, "get_service_account_with_tenant", MagicMock(return_value=account))
-    monkeypatch.setattr(aliyun_trace_module, "sessionmaker", MagicMock())
-    monkeypatch.setattr(aliyun_trace_module, "db", SimpleNamespace(engine="engine"))
+    monkeypatch.setattr("core.ops.unified_trace.trace_builder.sessionmaker", MagicMock())
+    monkeypatch.setattr("core.ops.unified_trace.trace_builder.db", SimpleNamespace(engine="engine"))
 
     repo = MagicMock()
     repo.get_by_workflow_execution.return_value = ["node1"]
     mock_factory = MagicMock()
     mock_factory.create_workflow_node_execution_repository.return_value = repo
-    monkeypatch.setattr(aliyun_trace_module, "DifyCoreRepositoryFactory", mock_factory)
+    monkeypatch.setattr("core.ops.unified_trace.trace_builder.WorkflowRepositoryFactory", mock_factory)
 
     result = trace_instance.get_workflow_node_executions(trace_info)
     assert result == ["node1"]

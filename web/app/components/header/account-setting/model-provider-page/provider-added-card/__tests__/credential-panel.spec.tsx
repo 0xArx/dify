@@ -8,6 +8,7 @@ import { useQuery } from '@tanstack/react-query'
 import { act, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { consoleQuery } from '@/service/console'
+import { createMutationInvalidation } from '@/service/console/mutation-invalidation'
 import { createModelCreditsFixture } from '@/test/console/model-billing'
 import {
   createCatalogModelFixture,
@@ -129,7 +130,10 @@ function CatalogConsumer() {
   )
 }
 const renderWithQueryClient = (provider: ModelProvider, observeCatalog = false) => {
-  const queryClient = createConsoleQueryClient()
+  // The catalogs refresh after a write through the invalidation fallback, as in the app.
+  const queryClient = createConsoleQueryClient(
+    observeCatalog ? { invalidation: createMutationInvalidation() } : undefined,
+  )
   queryClient.setQueryData(
     consoleQuery.workspaces.current.modelProviders.credits.get.queryKey(),
     zModelProviderCreditsResponse.parse(credits),

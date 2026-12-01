@@ -155,7 +155,7 @@ def test_workflow_trace(trace_instance, monkeypatch: pytest.MonkeyPatch, sqlite3
     )
 
     monkeypatch.setattr(
-        "dify_trace_langsmith.langsmith_trace.db",
+        "core.ops.unified_trace.trace_builder.db",
         SimpleNamespace(engine=sqlite3_session.get_bind(), session=sqlite3_session),
     )
 
@@ -206,7 +206,7 @@ def test_workflow_trace(trace_instance, monkeypatch: pytest.MonkeyPatch, sqlite3
 
     mock_factory = MagicMock()
     mock_factory.create_workflow_node_execution_repository.return_value = repo
-    monkeypatch.setattr("dify_trace_langsmith.langsmith_trace.DifyCoreRepositoryFactory", mock_factory)
+    monkeypatch.setattr("core.ops.unified_trace.trace_builder.WorkflowRepositoryFactory", mock_factory)
 
     monkeypatch.setattr(trace_instance, "get_service_account_with_tenant", lambda app_id: MagicMock())
 
@@ -277,14 +277,14 @@ def test_workflow_trace_no_start_time(
     )
 
     monkeypatch.setattr(
-        "dify_trace_langsmith.langsmith_trace.db",
+        "core.ops.unified_trace.trace_builder.db",
         SimpleNamespace(engine=sqlite3_session.get_bind(), session=sqlite3_session),
     )
     repo = MagicMock()
     repo.get_by_workflow_execution.return_value = []
     mock_factory = MagicMock()
     mock_factory.create_workflow_node_execution_repository.return_value = repo
-    monkeypatch.setattr("dify_trace_langsmith.langsmith_trace.DifyCoreRepositoryFactory", mock_factory)
+    monkeypatch.setattr("core.ops.unified_trace.trace_builder.WorkflowRepositoryFactory", mock_factory)
     monkeypatch.setattr(trace_instance, "get_service_account_with_tenant", lambda app_id: MagicMock())
 
     trace_instance.add_run = MagicMock()
@@ -316,7 +316,7 @@ def test_workflow_trace_missing_app_id(
         SimpleNamespace(engine=sqlite3_session.get_bind(), session=sqlite3_session),
     )
 
-    with pytest.raises(ValueError, match="No app_id found in trace_info metadata"):
+    with pytest.raises(ValueError, match="No app_id found in workflow trace metadata"):
         trace_instance.workflow_trace(trace_info)
 
 
@@ -614,9 +614,9 @@ def test_workflow_trace_usage_extraction_error(
 
     mock_factory = MagicMock()
     mock_factory.create_workflow_node_execution_repository.return_value = repo
-    monkeypatch.setattr("dify_trace_langsmith.langsmith_trace.DifyCoreRepositoryFactory", mock_factory)
+    monkeypatch.setattr("core.ops.unified_trace.trace_builder.WorkflowRepositoryFactory", mock_factory)
     monkeypatch.setattr(
-        "dify_trace_langsmith.langsmith_trace.db",
+        "core.ops.unified_trace.trace_builder.db",
         SimpleNamespace(engine=sqlite3_session.get_bind(), session=sqlite3_session),
     )
     monkeypatch.setattr(trace_instance, "get_service_account_with_tenant", lambda app_id: MagicMock())
@@ -687,14 +687,14 @@ def _make_workflow_trace_info(
 
 def _patch_workflow_trace_deps(monkeypatch, trace_instance, sqlite3_session: Session) -> None:
     monkeypatch.setattr(
-        "dify_trace_langsmith.langsmith_trace.db",
+        "core.ops.unified_trace.trace_builder.db",
         SimpleNamespace(engine=sqlite3_session.get_bind(), session=sqlite3_session),
     )
     repo = MagicMock()
     repo.get_by_workflow_execution.return_value = []
     factory = MagicMock()
     factory.create_workflow_node_execution_repository.return_value = repo
-    monkeypatch.setattr("dify_trace_langsmith.langsmith_trace.DifyCoreRepositoryFactory", factory)
+    monkeypatch.setattr("core.ops.unified_trace.trace_builder.WorkflowRepositoryFactory", factory)
     monkeypatch.setattr(trace_instance, "get_service_account_with_tenant", lambda app_id: MagicMock())
     trace_instance.add_run = MagicMock()
 

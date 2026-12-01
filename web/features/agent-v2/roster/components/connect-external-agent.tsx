@@ -26,7 +26,7 @@ import { stringValue } from '@/features/agent-v2/external-agent/model'
 import { getExternalAgentOverviewPath } from '@/features/agent-v2/external-agent/routes'
 import { useRouter } from '@/next/navigation'
 import { consoleQuery } from '@/service/console'
-import { getHttpErrorStatus } from '@/service/http-error'
+import { getHttpErrorStatus, getRequestErrorMessage } from '@/service/http-error'
 import { ExternalAgentDetailsForm } from './external-agent-details-form'
 import { ExternalConnectionForm } from './external-connection-form'
 import {
@@ -64,7 +64,7 @@ function ConnectExternalAgentDialog() {
   const capabilities = useQuery(consoleQuery.externalAgents.capabilities.get.queryOptions())
   const executionEnabled = capabilities.data?.enabled === true
   const create = useMutation(
-    consoleQuery.externalAgents.post.mutationOptions({ context: { silent: true }, retry: false }),
+    consoleQuery.externalAgents.post.mutationOptions({ meta: { errorToast: false }, retry: false }),
   )
 
   function save(attempt: CreateRecovery, onRejected: (failure: unknown) => void) {
@@ -117,6 +117,10 @@ function ConnectExternalAgentDialog() {
           saving={create.isPending}
           recovery={recovery}
           onSave={save}
+          onDiscard={() => {
+            create.reset()
+            setRecovery(undefined)
+          }}
         />
       </DialogContent>
     </Dialog>
@@ -130,6 +134,7 @@ function ConnectExternalAgentSession({
   saving,
   recovery,
   onSave,
+  onDiscard,
 }: {
   endpointRef: RefObject<HTMLInputElement | null>
   sessionRef: RefObject<{ pending: boolean } | null>
@@ -137,6 +142,7 @@ function ConnectExternalAgentSession({
   saving: boolean
   recovery: CreateRecovery | undefined
   onSave: (attempt: CreateRecovery, onRejected: (failure: unknown) => void) => void
+  onDiscard: () => void
 }) {
   const { t } = useTranslation(['agentRoster', 'common'])
   const [step, setStep] = useState<'connection' | 'details'>(recovery ? 'details' : 'connection')
@@ -177,7 +183,13 @@ function ConnectExternalAgentSession({
           t(($) => $['external.api.saveFailed']),
         ),
       )
-      if (getHttpErrorStatus(failure) === 400) verification.invalidate()
+      // This endpoint uses the same 400 code for expired evidence and invalid metadata.
+      if (
+        getHttpErrorStatus(failure) === 400 &&
+        getRequestErrorMessage(failure) ===
+          'Connection verification is absent, expired or already used.'
+      )
+        verification.invalidate()
     })
   }
 
@@ -208,6 +220,17 @@ function ConnectExternalAgentSession({
             setDetails(fields)
             setStep('connection')
           }}
+          onDiscard={
+            saveUnknown
+              ? () => {
+                  verification.invalidate()
+                  setReview(undefined)
+                  setError(undefined)
+                  setStep('connection')
+                  onDiscard()
+                }
+              : undefined
+          }
           onSave={save}
         />
       ) : (
@@ -216,6 +239,7 @@ function ConnectExternalAgentSession({
           initialSettings={settings}
           verification={verification.state}
           executionEnabled={executionEnabled}
+          verificationReady={verification.canVerify}
           onVerify={(values) => {
             setSettings({ ...values, token: '' })
             setError(undefined)

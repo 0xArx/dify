@@ -5,6 +5,7 @@ import { page, userEvent } from 'vite-plus/test/browser'
 import { render } from 'vitest-browser-react'
 import agentRoster from '@/i18n/locales/en-US/agent-roster.json'
 import common from '@/i18n/locales/en-US/common.json'
+import contacts from '@/i18n/locales/en-US/contacts.json'
 import { createExternalAgentCapabilities } from '@/test/console/external-agents'
 import { createConsoleQueryWrapper } from '@/test/console/query-data'
 import { createDeferred } from '@/test/deferred'
@@ -50,7 +51,7 @@ async function setup() {
   const i18n = createInstance()
   await i18n.init({
     lng: 'en-US',
-    resources: { 'en-US': { agentRoster, common } },
+    resources: { 'en-US': { agentRoster, common, contacts } },
     keySeparator: false,
     interpolation: { escapeValue: false },
   })
@@ -254,6 +255,37 @@ it('rejects expired verification before any Create request', async () => {
   await expect.element(verify()).toBeVisible()
 })
 
+it('validates the prefilled and edited name before saving, and keeps verified evidence after an unrelated 400', async () => {
+  const proof = createExternalVerification()
+  requests.verify.mockResolvedValue({ ...proof, card: { ...proof.card, name: 'X'.repeat(256) } })
+  requests.create.mockRejectedValueOnce(
+    apiError({
+      code: 'invalid_external_agent_configuration',
+      status: 400,
+      message: 'Invalid metadata',
+    }),
+  )
+  await setup()
+  await reachDetails()
+  const name = dialog().getByRole('textbox', { name: 'Name', exact: true })
+  const save = dialog().getByRole('button', { name: 'Save', exact: true })
+  await save.click()
+  await expect.element(dialog().getByText('Name must be 255 characters or less.')).toBeVisible()
+  await name.fill('   ')
+  await save.click()
+  await expect.element(dialog().getByText('Name is required.')).toBeVisible()
+  expect(requests.create).not.toHaveBeenCalled()
+
+  await name.fill('  Valid name  ')
+  await save.click()
+  await expect.element(dialog().getByRole('alert')).toBeVisible()
+  await name.fill('Corrected name')
+  await save.click()
+  await expect.poll(() => requests.push.mock.calls).toHaveLength(1)
+  expect(requests.create.mock.calls[0]![0].body.metadata?.name).toBe('Valid name')
+  expect(requests.verify).toHaveBeenCalledOnce()
+})
+
 it('recovers an unknown Create result with exactly the same body/key even after evidence expires', async () => {
   const proof = createExternalVerification()
   requests.verify.mockResolvedValue(proof)
@@ -292,6 +324,25 @@ it('starts a fresh connection session after closing an ordinary draft', async ()
   await expect.element(role()).not.toBeInTheDocument()
   expect(requests.verify).toHaveBeenCalledTimes(1)
   expect(requests.create).not.toHaveBeenCalled()
+})
+
+it('discards an unknown Create result without retrying the request or reusing its proof', async () => {
+  requests.create.mockRejectedValueOnce(
+    apiError({ code: 'INTERNAL_SERVER_ERROR', status: 500, message: '' }),
+  )
+  await setup()
+  await reachDetails()
+  await dialog().getByRole('button', { name: 'Save', exact: true }).click()
+  await dialog().getByRole('button', { name: 'Discard and start over', exact: true }).click()
+  await expect.element(verify()).toBeEnabled()
+  expect(requests.create).toHaveBeenCalledTimes(1)
+  await verify().click()
+  await dialog().getByRole('button', { name: 'Save', exact: true }).click()
+  await expect.poll(() => requests.create.mock.calls).toHaveLength(2)
+  expect(requests.verify).toHaveBeenCalledTimes(2)
+  expect(requests.create.mock.calls[0]![0].body.idempotency_key).not.toBe(
+    requests.create.mock.calls[1]![0].body.idempotency_key,
+  )
 })
 
 it('restores the submitted details and connection settings after a recovered Create is definitively rejected', async () => {

@@ -482,4 +482,4 @@ class ModelProviderPaymentCheckoutUrlApi(Resource):
             account_id=current_user.id,
             prefilled_email=current_user.email,
         )
-        return dump_response(ModelProviderPaymentCheckoutUrlResponse, {"payment_link": link["url"]})
+        return dump_response(ModelProviderPaymentCheckoutUrlResponse, {"payment_link": link.url})

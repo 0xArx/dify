@@ -518,7 +518,10 @@ class BillingService:
         if exclude_vector_space:
             params["exclude_vector_space"] = "true"
 
-        billing_info = cls._send_request("GET", "/subscription/info", params=params)
+        try:
+            billing_info = cls._send_request("GET", "/subscription/info", params=params)
+        except (httpx.RequestError, _BillingHTTPStatusError) as error:
+            raise BillingUpstreamUnavailableError from error
         if exclude_vector_space and billing_info.get("vector_space") is None:
             # Unset proto message fields can be serialized as null; the light billing contract treats it as absent.
             billing_info.pop("vector_space", None)
@@ -604,7 +607,12 @@ class BillingService:
             payload["bucket"] = bucket
         if meta:
             payload["meta"] = meta
-        return _quota_commit_adapter.validate_python(cls._send_quota_request("POST", "/quota/commit", json=payload))
+        try:
+            return _quota_commit_adapter.validate_python(cls._send_quota_request("POST", "/quota/commit", json=payload))
+        except (ValidationError, json.JSONDecodeError, UnicodeDecodeError) as error:
+            # A successful write with an invalid response has an uncertain outcome.
+            # Keep the original reservation retryable.
+            raise BillingUpstreamUnavailableError("Quota settlement returned an invalid success body") from error
 
     @classmethod
     def quota_release(
@@ -618,7 +626,14 @@ class BillingService:
         }
         if bucket:
             payload["bucket"] = bucket
-        return _quota_release_adapter.validate_python(cls._send_quota_request("POST", "/quota/release", json=payload))
+        try:
+            return _quota_release_adapter.validate_python(
+                cls._send_quota_request("POST", "/quota/release", json=payload)
+            )
+        except (ValidationError, json.JSONDecodeError, UnicodeDecodeError) as error:
+            # A successful write with an invalid response has an uncertain outcome.
+            # Keep the original reservation retryable.
+            raise BillingUpstreamUnavailableError("Quota settlement returned an invalid success body") from error
 
     @classmethod
     def quota_get_balance(cls, tenant_id: str, feature_key: str, bucket: str = "") -> QuotaBalanceResult:
@@ -635,7 +650,11 @@ class BillingService:
                 and error.upstream_error_code == _CREDIT_MANAGED_BY_TOKENER
             ):
                 raise LegacyCreditPoolManagedByTokenerError(_CREDIT_MANAGED_BY_TOKENER) from None
+            if error.status_code >= 500:
+                raise BillingUpstreamUnavailableError from error
             raise
+        except httpx.RequestError as error:
+            raise BillingUpstreamUnavailableError from error
         return _quota_balance_adapter.validate_python(result)
 
     @classmethod
@@ -683,14 +702,12 @@ class BillingService:
 
     @classmethod
     @deprecated("Only used by the deprecated model-provider checkout endpoint.")
-    def get_model_provider_payment_link(cls, provider_name: str, tenant_id: str, account_id: str, prefilled_email: str):
-        params = {
-            "provider_name": provider_name,
-            "tenant_id": tenant_id,
-            "account_id": account_id,
-            "prefilled_email": prefilled_email,
-        }
-        return cls._send_request("GET", "/model-provider/payment-link", params=params)
+    def get_model_provider_payment_link(
+        cls, provider_name: str, tenant_id: str, account_id: str, prefilled_email: str
+    ) -> billing.GetModelProviderPaymentLinkReply:
+        return billing.model_provider_get_model_provider_payment_link(
+            provider_name=provider_name, tenant_id=tenant_id, account_id=account_id, prefilled_email=prefilled_email
+        )
 
     @classmethod
     def get_invoices(cls, prefilled_email: str = "", tenant_id: str = "") -> BillingPortalLink:
@@ -742,7 +759,18 @@ class BillingService:
     def _send_quota_request(
         cls, method: Literal["GET", "POST", "DELETE", "PUT"], endpoint: str, json=None, params=None
     ) -> dict[str, Any]:
-        return cls._send_request(method, endpoint, json=json, params=params, base_url=cls.quota_base_url)
+        try:
+            return cls._send_request(method, endpoint, json=json, params=params, base_url=cls.quota_base_url)
+        except _BillingHTTPStatusError as error:
+            if error.status_code in {httpx.codes.REQUEST_TIMEOUT, httpx.codes.TOO_MANY_REQUESTS} or (
+                error.status_code >= 500
+            ):
+                raise BillingUpstreamUnavailableError from error
+            if endpoint in {"/quota/commit", "/quota/release"}:
+                raise BillingUpstreamInvalidResponseError from error
+            raise
+        except httpx.RequestError as error:
+            raise BillingUpstreamUnavailableError from error
 
     @classmethod
     @retry(

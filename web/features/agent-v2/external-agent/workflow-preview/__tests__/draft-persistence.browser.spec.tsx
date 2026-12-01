@@ -3,12 +3,12 @@ import { page, userEvent } from 'vite-plus/test/browser'
 import { NodeRunningStatus } from '@/app/components/workflow/types'
 import { consoleClient } from '@/service/console'
 import { createDeferred } from '@/test/deferred'
-import { guardUnexpectedFetch } from '@/test/unexpected-fetch'
 import {
   createExternalAgentWorkflowGraph,
   createSerializedWorkflowDraftStorage,
   renderExternalAgentWorkflow,
 } from './preview-browser-fixture'
+import { setupWorkflowPreviewApi, workflowPreviewAppId } from './workflow-api-fixtures'
 import 'reactflow/dist/style.css'
 
 // boundary: use the fixture’s real I18nextProvider resources instead of the global translator double.
@@ -23,25 +23,7 @@ const draftApi = vi.hoisted(() => ({
     >(),
 }))
 
-// boundary: keep draft serialization and hydration real, replacing only backend storage.
-vi.mock('@/service/console', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/service/console')>()
-  const { withConsoleClientResponses, withConsoleResponses } =
-    await import('@/test/console/service-responses')
-  const { createWorkflowExternalResponses } = await import('./workflow-api-fixtures')
-  return {
-    ...actual,
-    consoleQuery: withConsoleResponses(actual.consoleQuery, {
-      ...createWorkflowExternalResponses(),
-      'apps.byAppId.workflows.draft.externalAgentBindings.byNodeId.rebind.post': draftApi.rebind,
-    }),
-    consoleClient: withConsoleClientResponses(actual.consoleClient, {
-      'apps.byAppId.workflows.draft.post': draftApi.save,
-      'apps.byAppId.workflows.draft.get': draftApi.read,
-      'apps.byAppId.workflows.draft.externalAgentBindings.byNodeId.rebind.post': draftApi.rebind,
-    }),
-  }
-})
+setupWorkflowPreviewApi(draftApi)
 
 async function setup(...args: Parameters<typeof renderExternalAgentWorkflow>) {
   const rendered = await renderExternalAgentWorkflow(...args)
@@ -54,10 +36,9 @@ async function setup(...args: Parameters<typeof renderExternalAgentWorkflow>) {
 }
 
 const readDraft = () =>
-  consoleClient.apps.byAppId.workflows.draft.get({ params: { app_id: 'external-preview-app' } })
+  consoleClient.apps.byAppId.workflows.draft.get({ params: { app_id: workflowPreviewAppId } })
 
-beforeEach(({ onTestFinished }) => {
-  onTestFinished(guardUnexpectedFetch())
+beforeEach(() => {
   const storage = createSerializedWorkflowDraftStorage()
   draftApi.save.mockImplementation(storage.save)
   draftApi.read.mockImplementation(storage.read)
@@ -69,7 +50,7 @@ it('restores the external agent and its settings from a serialized draft after r
   await panel.getByRole('button', { name: 'Change', exact: true }).click()
   await page.getByRole('button', { name: /Document Review Agent/ }).click()
   const changed = page.getByRole('region', {
-    name: 'Contract Review Agent Node configuration panel',
+    name: 'Document Review Agent Node configuration panel',
     exact: true,
   })
   await expect.element(changed).toBeVisible()
@@ -96,6 +77,7 @@ it('restores the external agent and its settings from a serialized draft after r
         id: 'external-agent',
         data: expect.objectContaining({
           agent_node_kind: 'external_a2a',
+          title: 'Document Review Agent',
           agent_binding: expect.objectContaining({
             agent_id: '44444444-4444-4444-8444-444444444444',
             binding_epoch: expect.any(String),
@@ -173,8 +155,12 @@ it('allows running the newly selected agent after rebinding a node that was wait
   await expect.element(run).toBeDisabled()
   await panel.getByRole('button', { name: 'Change', exact: true }).click()
   await page.getByRole('button', { name: /Document Review Agent/ }).click()
-  await expect.element(run).toBeEnabled()
-  await expect.element(panel.getByRole('button', { name: /Document Review Agent/ })).toBeVisible()
+  const rebound = page.getByRole('region', {
+    name: 'Document Review Agent Node configuration panel',
+    exact: true,
+  })
+  await expect.element(rebound.getByRole('button', { name: /Run this step/i })).toBeEnabled()
+  await expect.element(rebound.getByRole('button', { name: /Document Review Agent/ })).toBeVisible()
 })
 
 it('saves an edited default output, removes only the failure connection, and restores both from the draft', async () => {

@@ -10,12 +10,12 @@ import { ENABLE_HITL_IM } from '@/config'
 import { useDocLink } from '@/context/i18n'
 import { resolveConsoleHumanInputFormURL } from '@/features/human-input/console/links'
 import { consoleQuery } from '@/service/console'
-import { formatNumber } from '@/utils/format'
 import { basePath } from '@/utils/var'
+import { getRunStatusPresentation } from './status-presentation'
+import { RunTokenCount } from './token-count'
 
 type ResultProps = {
   status: string
-  displayStatus?: string
   time?: number
   tokens?: number
   error?: string
@@ -23,14 +23,14 @@ type ResultProps = {
   isListening?: boolean
   workflowRunId?: string
   onOpenTracingTab?: () => void
-  external_wait?: boolean
-  human_input_wait?: boolean
+  externalWait?: boolean
+  humanInputWait?: boolean
+  liveExternalWait?: boolean
   preserveUnknownTokens?: boolean
 }
 
 const StatusPanel: FC<ResultProps> = ({
   status,
-  displayStatus = status,
   time,
   tokens,
   error,
@@ -38,8 +38,9 @@ const StatusPanel: FC<ResultProps> = ({
   isListening = false,
   workflowRunId,
   onOpenTracingTab,
-  external_wait = false,
-  human_input_wait = false,
+  externalWait = false,
+  humanInputWait = false,
+  liveExternalWait = true,
   preserveUnknownTokens = false,
 }) => {
   const { t } = useTranslation([
@@ -50,11 +51,17 @@ const StatusPanel: FC<ResultProps> = ({
     'share',
     'agentRoster',
   ])
+  const { displayStatus, staticExternalWait, showPendingMetrics } = getRunStatusPresentation({
+    status,
+    externalWait,
+    humanInputWait,
+    liveExternalWait,
+  })
   const docLink = useDocLink()
   const { data: pausedDetails } = useQuery(
     consoleQuery.workflow.byWorkflowRunId.pauseDetails.get.queryOptions({
       input:
-        status === 'paused' && workflowRunId && (!external_wait || human_input_wait)
+        status === 'paused' && workflowRunId && (!externalWait || humanInputWait)
           ? { params: { workflow_run_id: workflowRunId } }
           : skipToken,
     }),
@@ -107,7 +114,7 @@ const StatusPanel: FC<ResultProps> = ({
         tracingLink: onOpenTracingTab ? (
           <a
             href="#tracing"
-            className="cursor-pointer text-text-accent hover:underline"
+            className="text-text-accent hover:underline"
             onClick={(e) => {
               e.preventDefault()
               onOpenTracingTab()
@@ -198,11 +205,10 @@ const StatusPanel: FC<ResultProps> = ({
             {t(($) => $['resultPanel.time'], { ns: 'runLog' })}
           </div>
           <div className="flex items-center gap-1 system-sm-medium text-text-secondary">
-            {(status === 'running' || status === 'paused') && (
+            {showPendingMetrics ? (
               <div className="h-2 w-16 animate-pulse rounded-xs bg-text-quaternary" />
-            )}
-            {status !== 'running' && status !== 'paused' && (
-              <span>{time ? `${time?.toFixed(3)}s` : '-'}</span>
+            ) : (
+              <span>{time ? `${time.toFixed(3)}s` : '-'}</span>
             )}
           </div>
         </div>
@@ -211,15 +217,12 @@ const StatusPanel: FC<ResultProps> = ({
             {t(($) => $['resultPanel.tokens'], { ns: 'runLog' })}
           </div>
           <div className="flex items-center gap-1 system-sm-medium text-text-secondary">
-            {(status === 'running' || status === 'paused') && (
+            {showPendingMetrics ? (
               <div className="h-2 w-20 animate-pulse rounded-xs bg-text-quaternary" />
-            )}
-            {status !== 'running' && status !== 'paused' && (
-              <span>
-                {preserveUnknownTokens && tokens == null
-                  ? t(($) => $['external.overview.testRun.notProvided'], { ns: 'agentRoster' })
-                  : `${formatNumber(tokens ?? 0)} Tokens`}
-              </span>
+            ) : staticExternalWait ? (
+              <span>-</span>
+            ) : (
+              <RunTokenCount tokens={tokens} preserveUnknownTokens={preserveUnknownTokens} />
             )}
           </div>
         </div>
@@ -258,12 +261,12 @@ const StatusPanel: FC<ResultProps> = ({
           </div>
         </>
       )}
-      {status === 'paused' && external_wait && (
+      {status === 'paused' && externalWait && (
         <p className="relative mt-2 border-t border-divider-subtle pt-2 system-xs-regular text-text-tertiary">
           {t(($) => $['external.workflow.waiting'], { ns: 'agentRoster' })}
         </p>
       )}
-      {status === 'paused' && (!external_wait || human_input_wait) && (
+      {status === 'paused' && (!externalWait || humanInputWait) && (
         <>
           <div className="my-2 h-[0.5px] bg-divider-deep" />
           <div className="flex flex-col gap-y-2 system-xs-medium">

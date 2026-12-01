@@ -34,12 +34,13 @@ import { isSupportCustomRunForm } from '@/app/components/workflow/utils'
 import { toast } from '@/app/notifications'
 import { VALUE_SELECTOR_DELIMITER as DELIMITER } from '@/config'
 import { getExternalAgentSingleRunFormParams } from '@/features/agent-v2/external-agent/workflow-preview/single-run-form-params'
-import { isExternalAgentWorkflowPreviewData } from '@/features/agent-v2/external-agent/workflow-preview/types'
+import { getExternalAgentSingleRunScope } from '@/features/agent-v2/external-agent/workflow-preview/use-single-run'
 import { lastRunQueryKey } from '@/service/workflow-queries'
 import { useWorkflowRunValidation } from '../../../../../hooks/use-checklist'
 import useInspectVarsCrud from '../../../../../hooks/use-inspect-vars-crud'
 import { useNodesSyncDraft } from '../../../../../hooks/use-nodes-sync-draft'
 import { useSetWorkflowVarsWithValue } from '../../../../../hooks/use-set-workflow-vars-with-value'
+import { useSingleRunAuthorization } from '../../../../../hooks/use-single-run-authorization'
 import { TabType } from '../types'
 
 const singleRunFormParamsHooks: Record<BlockEnum, any> = {
@@ -159,38 +160,37 @@ const useLastRun = <T>({ ...oneStepRunParams }: Params<T>) => {
   const flowStore = useStoreApi()
   const { handleNodeDataUpdate } = useNodeDataUpdate()
   const externalSubmissionRef = useRef<string | undefined>(undefined)
-  const externalScope = isExternalAgentWorkflowPreviewData(data)
-    ? `${id}:${data.agent_binding?.agent_id ?? ''}:${data.agent_binding?.binding_epoch ?? ''}`
-    : undefined
-  const scopeIsCurrent = () => {
-    if (!externalScope) return true
-    const current = flowStore
+  const externalScope = getExternalAgentSingleRunScope(resource, id, data)
+  const getCurrentData = () =>
+    flowStore
       .getState()
       .getNodes()
       .find((node) => node.id === id)?.data
-    return (
-      current &&
-      isExternalAgentWorkflowPreviewData(current) &&
-      `${id}:${current.agent_binding?.agent_id ?? ''}:${current.agent_binding?.binding_epoch ?? ''}` ===
-        externalScope
-    )
-  }
+  const scopeIsCurrent = () =>
+    !externalScope ||
+    getExternalAgentSingleRunScope(resource, id, getCurrentData()) === externalScope
   const externalIsBusy = () => {
     if (!externalScope) return false
-    const current = flowStore
-      .getState()
-      .getNodes()
-      .find((node) => node.id === id)?.data._singleRunningStatus
+    const status = getCurrentData()?._singleRunningStatus
     return (
       externalSubmissionRef.current === externalScope ||
-      current === NodeRunningStatus.Running ||
-      current === NodeRunningStatus.Paused
+      status === NodeRunningStatus.Running ||
+      status === NodeRunningStatus.Paused ||
+      data._singleRunningStatus === NodeRunningStatus.Running ||
+      data._singleRunningStatus === NodeRunningStatus.Paused
     )
   }
+  const { disabledReason: singleRunDisabledReason, usesAppUserAuth } = useSingleRunAuthorization(
+    id,
+    data,
+  )
   const oneStepRunRes = useOneStepRun({
     ...oneStepRunParams,
     iteratorInputKey: blockType === BlockEnum.Iteration ? `${id}.input_selector` : '',
-    moreDataForCheckValid: getDataForCheckMore(),
+    moreDataForCheckValid: {
+      ...getDataForCheckMore(),
+      ...(usesAppUserAuth ? { notAuthed: false } : {}),
+    },
     isRunAfterSingleRun,
   })
 
@@ -224,7 +224,7 @@ const useLastRun = <T>({ ...oneStepRunParams }: Params<T>) => {
   } = oneStepRunRes
 
   const nodeInfo = runResult
-  const useSingleRunFormParams = isExternalAgentWorkflowPreviewData(data)
+  const useSingleRunFormParams = externalScope
     ? getExternalAgentSingleRunFormParams
     : createSingleRunFormParamsHook(blockType)
   const { ...singleRunParams } = useSingleRunFormParams({
@@ -266,22 +266,28 @@ const useLastRun = <T>({ ...oneStepRunParams }: Params<T>) => {
     const release = () => {
       if (externalSubmissionRef.current === externalScope) externalSubmissionRef.current = undefined
     }
-    handleSyncWorkflowDraft(true, true, {
+    let submitted = false
+    const failToStart = () => {
+      if (!externalScope || submitted || externalSubmissionRef.current !== externalScope) return
+      release()
+      if (scopeIsCurrent())
+        handleNodeDataUpdate({ id, data: { _singleRunningStatus: NodeRunningStatus.Failed } })
+    }
+    const sync = handleSyncWorkflowDraft(true, true, {
       onSuccess() {
         if (!scopeIsCurrent()) {
           release()
           return
         }
+        submitted = true
         const execution = doCallRunApi(toSubmitData(data))
         if (externalScope) void execution.then(release, release)
         cb?.()
       },
-      onError() {
-        release()
-        if (externalScope && scopeIsCurrent())
-          handleNodeDataUpdate({ id, data: { _singleRunningStatus: NodeRunningStatus.Failed } })
-      },
+      onError: failToStart,
+      onSettled: failToStart,
     })
+    if (externalScope) void Promise.resolve(sync).then(failToStart, failToStart)
   }
   const workflowStore = useWorkflowStore()
   const { fetchInspectVars } = useSetWorkflowVarsWithValue()
@@ -302,13 +308,7 @@ const useLastRun = <T>({ ...oneStepRunParams }: Params<T>) => {
   )
 
   const handleRunWithParams = async (data: Record<string, any>) => {
-    if (externalIsBusy()) return
-    if (
-      isExternalAgentWorkflowPreviewData(oneStepRunParams.data) &&
-      (oneStepRunRes.runningStatus === NodeRunningStatus.Running ||
-        oneStepRunRes.runningStatus === NodeRunningStatus.Paused)
-    )
-      return
+    if (singleRunDisabledReason || externalIsBusy()) return
     if (blockIfChecklistFailed()) return
     const { isValid } = checkValid()
     if (!isValid) return
@@ -417,13 +417,7 @@ const useLastRun = <T>({ ...oneStepRunParams }: Params<T>) => {
   }
 
   const handleSingleRun = () => {
-    if (externalIsBusy()) return
-    if (
-      isExternalAgentWorkflowPreviewData(oneStepRunParams.data) &&
-      (oneStepRunRes.runningStatus === NodeRunningStatus.Running ||
-        oneStepRunRes.runningStatus === NodeRunningStatus.Paused)
-    )
-      return
+    if (singleRunDisabledReason || externalIsBusy()) return
     if (blockIfChecklistFailed()) return
     const { isValid } = checkValid()
     if (!isValid) return
@@ -462,6 +456,7 @@ const useLastRun = <T>({ ...oneStepRunParams }: Params<T>) => {
     nodeInfo,
     setRunInputData,
     handleSingleRun,
+    singleRunDisabledReason,
     handleRunWithParams,
     getExistVarValuesInForms,
     getFilteredExistVarForms,

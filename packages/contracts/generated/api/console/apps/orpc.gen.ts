@@ -58,6 +58,7 @@ import {
   zRosterAgentPackageResourceUnavailableError,
   zRosterAgentPackageTooLargeError,
   zSpeechToTextDisabledError,
+  zTestCredentialsNotReadyError,
   zTooManyFilesError,
   zTraceConfigAlreadyExistsError,
   zTraceConfigNotFoundError,
@@ -533,6 +534,8 @@ import {
   zPostAppsByAppIdWorkflowsDraftRunBody,
   zPostAppsByAppIdWorkflowsDraftRunPath,
   zPostAppsByAppIdWorkflowsDraftRunResponse,
+  zPostAppsByAppIdWorkflowsDraftTestCredentialsPreflightPath,
+  zPostAppsByAppIdWorkflowsDraftTestCredentialsPreflightResponse,
   zPostAppsByAppIdWorkflowsDraftTriggerRunAllBody,
   zPostAppsByAppIdWorkflowsDraftTriggerRunAllPath,
   zPostAppsByAppIdWorkflowsDraftTriggerRunAllResponse,
@@ -919,7 +922,10 @@ export const post8 = oc
     }),
   )
   .output(zPostAppsByAppIdAdvancedChatWorkflowsDraftIterationNodesByNodeIdRunResponse)
-  .errors({ app_not_found: { status: 404, data: zAppNotFoundError } })
+  .errors({
+    app_not_found: { status: 404, data: zAppNotFoundError },
+    test_credentials_not_ready: { status: 400, data: zTestCredentialsNotReadyError },
+  })
 
 export const run2 = {
   post: post8,
@@ -959,7 +965,10 @@ export const post9 = oc
     }),
   )
   .output(zPostAppsByAppIdAdvancedChatWorkflowsDraftLoopNodesByNodeIdRunResponse)
-  .errors({ app_not_found: { status: 404, data: zAppNotFoundError } })
+  .errors({
+    app_not_found: { status: 404, data: zAppNotFoundError },
+    test_credentials_not_ready: { status: 400, data: zTestCredentialsNotReadyError },
+  })
 
 export const run3 = {
   post: post9,
@@ -1002,6 +1011,7 @@ export const post10 = oc
   .errors({
     app_not_found: { status: 404, data: zAppNotFoundError },
     rate_limit_error: { status: 429, data: zRateLimitError },
+    test_credentials_not_ready: { status: 400, data: zTestCredentialsNotReadyError },
   })
 
 export const run4 = {
@@ -1025,6 +1035,9 @@ export const advancedChat = {
   workflows: workflows2,
 }
 
+/**
+ * Post the selected workflow Agent configuration asset
+ */
 export const post11 = oc
   .route({
     inputStructure: 'detailed',
@@ -1032,6 +1045,7 @@ export const post11 = oc
     operationId: 'postAppsByAppIdAgentConfigFilesBatch',
     path: '/apps/{app_id}/agent/config/files/batch',
     successStatus: 201,
+    summary: 'Post the selected workflow Agent configuration asset',
     tags: ['console'],
   })
   .input(
@@ -1052,12 +1066,16 @@ export const batch = {
   post: post11,
 }
 
+/**
+ * Get the selected workflow Agent configuration asset
+ */
 export const get6 = oc
   .route({
     inputStructure: 'detailed',
     method: 'GET',
     operationId: 'getAppsByAppIdAgentConfigFilesByNameDownload',
     path: '/apps/{app_id}/agent/config/files/{name}/download',
+    summary: 'Get the selected workflow Agent configuration asset',
     tags: ['console'],
   })
   .input(
@@ -1077,12 +1095,16 @@ export const download = {
   get: get6,
 }
 
+/**
+ * Get the selected workflow Agent configuration asset
+ */
 export const get7 = oc
   .route({
     inputStructure: 'detailed',
     method: 'GET',
     operationId: 'getAppsByAppIdAgentConfigFilesByNamePreview',
     path: '/apps/{app_id}/agent/config/files/{name}/preview',
+    summary: 'Get the selected workflow Agent configuration asset',
     tags: ['console'],
   })
   .input(
@@ -1102,12 +1124,16 @@ export const preview2 = {
   get: get7,
 }
 
+/**
+ * Delete the selected workflow Agent configuration asset
+ */
 export const delete_ = oc
   .route({
     inputStructure: 'detailed',
     method: 'DELETE',
     operationId: 'deleteAppsByAppIdAgentConfigFilesByName',
     path: '/apps/{app_id}/agent/config/files/{name}',
+    summary: 'Delete the selected workflow Agent configuration asset',
     tags: ['console'],
   })
   .input(
@@ -1129,12 +1155,16 @@ export const byName = {
   preview: preview2,
 }
 
+/**
+ * Get the selected workflow Agent configuration asset
+ */
 export const get8 = oc
   .route({
     inputStructure: 'detailed',
     method: 'GET',
     operationId: 'getAppsByAppIdAgentConfigFiles',
     path: '/apps/{app_id}/agent/config/files',
+    summary: 'Get the selected workflow Agent configuration asset',
     tags: ['console'],
   })
   .input(
@@ -1150,6 +1180,9 @@ export const get8 = oc
     app_not_found: { status: 404, data: zAppNotFoundError },
   })
 
+/**
+ * Post the selected workflow Agent configuration asset
+ */
 export const post12 = oc
   .route({
     inputStructure: 'detailed',
@@ -1157,6 +1190,7 @@ export const post12 = oc
     operationId: 'postAppsByAppIdAgentConfigFiles',
     path: '/apps/{app_id}/agent/config/files',
     successStatus: 201,
+    summary: 'Post the selected workflow Agent configuration asset',
     tags: ['console'],
   })
   .input(
@@ -1180,12 +1214,16 @@ export const files = {
   byName,
 }
 
+/**
+ * Get the selected workflow Agent configuration asset
+ */
 export const get9 = oc
   .route({
     inputStructure: 'detailed',
     method: 'GET',
     operationId: 'getAppsByAppIdAgentConfigManifest',
     path: '/apps/{app_id}/agent/config/manifest',
+    summary: 'Get the selected workflow Agent configuration asset',
     tags: ['console'],
   })
   .input(
@@ -1205,6 +1243,9 @@ export const manifest = {
   get: get9,
 }
 
+/**
+ * Post the selected workflow Agent configuration asset
+ */
 export const post13 = oc
   .route({
     inputStructure: 'detailed',
@@ -1212,6 +1253,7 @@ export const post13 = oc
     operationId: 'postAppsByAppIdAgentConfigSkillsUpload',
     path: '/apps/{app_id}/agent/config/skills/upload',
     successStatus: 201,
+    summary: 'Post the selected workflow Agent configuration asset',
     tags: ['console'],
   })
   .input(
@@ -1232,12 +1274,16 @@ export const upload = {
   post: post13,
 }
 
+/**
+ * Get the selected workflow Agent configuration asset
+ */
 export const get10 = oc
   .route({
     inputStructure: 'detailed',
     method: 'GET',
     operationId: 'getAppsByAppIdAgentConfigSkillsByNameDownload',
     path: '/apps/{app_id}/agent/config/skills/{name}/download',
+    summary: 'Get the selected workflow Agent configuration asset',
     tags: ['console'],
   })
   .input(
@@ -1257,12 +1303,16 @@ export const download2 = {
   get: get10,
 }
 
+/**
+ * Get the selected workflow Agent configuration asset
+ */
 export const get11 = oc
   .route({
     inputStructure: 'detailed',
     method: 'GET',
     operationId: 'getAppsByAppIdAgentConfigSkillsByNameFilesContent',
     path: '/apps/{app_id}/agent/config/skills/{name}/files/content',
+    summary: 'Get the selected workflow Agent configuration asset',
     tags: ['console'],
   })
   .input(z.object({ params: zGetAppsByAppIdAgentConfigSkillsByNameFilesContentPath }))
@@ -1277,12 +1327,16 @@ export const content = {
   get: get11,
 }
 
+/**
+ * Get the selected workflow Agent configuration asset
+ */
 export const get12 = oc
   .route({
     inputStructure: 'detailed',
     method: 'GET',
     operationId: 'getAppsByAppIdAgentConfigSkillsByNameFilesDownload',
     path: '/apps/{app_id}/agent/config/skills/{name}/files/download',
+    summary: 'Get the selected workflow Agent configuration asset',
     tags: ['console'],
   })
   .input(
@@ -1302,12 +1356,16 @@ export const download3 = {
   get: get12,
 }
 
+/**
+ * Get the selected workflow Agent configuration asset
+ */
 export const get13 = oc
   .route({
     inputStructure: 'detailed',
     method: 'GET',
     operationId: 'getAppsByAppIdAgentConfigSkillsByNameFilesPreview',
     path: '/apps/{app_id}/agent/config/skills/{name}/files/preview',
+    summary: 'Get the selected workflow Agent configuration asset',
     tags: ['console'],
   })
   .input(
@@ -1333,12 +1391,16 @@ export const files2 = {
   preview: preview3,
 }
 
+/**
+ * Get the selected workflow Agent configuration asset
+ */
 export const get14 = oc
   .route({
     inputStructure: 'detailed',
     method: 'GET',
     operationId: 'getAppsByAppIdAgentConfigSkillsByNameInspect',
     path: '/apps/{app_id}/agent/config/skills/{name}/inspect',
+    summary: 'Get the selected workflow Agent configuration asset',
     tags: ['console'],
   })
   .input(
@@ -1358,12 +1420,16 @@ export const inspect = {
   get: get14,
 }
 
+/**
+ * Delete the selected workflow Agent configuration asset
+ */
 export const delete2 = oc
   .route({
     inputStructure: 'detailed',
     method: 'DELETE',
     operationId: 'deleteAppsByAppIdAgentConfigSkillsByName',
     path: '/apps/{app_id}/agent/config/skills/{name}',
+    summary: 'Delete the selected workflow Agent configuration asset',
     tags: ['console'],
   })
   .input(
@@ -1386,12 +1452,16 @@ export const byName2 = {
   inspect,
 }
 
+/**
+ * Get the selected workflow Agent configuration asset
+ */
 export const get15 = oc
   .route({
     inputStructure: 'detailed',
     method: 'GET',
     operationId: 'getAppsByAppIdAgentConfigSkills',
     path: '/apps/{app_id}/agent/config/skills',
+    summary: 'Get the selected workflow Agent configuration asset',
     tags: ['console'],
   })
   .input(
@@ -4283,7 +4353,10 @@ export const post56 = oc
     }),
   )
   .output(zPostAppsByAppIdWorkflowsDraftIterationNodesByNodeIdRunResponse)
-  .errors({ app_not_found: { status: 404, data: zAppNotFoundError } })
+  .errors({
+    app_not_found: { status: 404, data: zAppNotFoundError },
+    test_credentials_not_ready: { status: 400, data: zTestCredentialsNotReadyError },
+  })
 
 export const run6 = {
   post: post56,
@@ -4323,7 +4396,10 @@ export const post57 = oc
     }),
   )
   .output(zPostAppsByAppIdWorkflowsDraftLoopNodesByNodeIdRunResponse)
-  .errors({ app_not_found: { status: 404, data: zAppNotFoundError } })
+  .errors({
+    app_not_found: { status: 404, data: zAppNotFoundError },
+    test_credentials_not_ready: { status: 400, data: zTestCredentialsNotReadyError },
+  })
 
 export const run7 = {
   post: post57,
@@ -4341,12 +4417,16 @@ export const loop2 = {
   nodes: nodes6,
 }
 
+/**
+ * Return candidates for the admitted workflow or snippet node
+ */
 export const get70 = oc
   .route({
     inputStructure: 'detailed',
     method: 'GET',
     operationId: 'getAppsByAppIdWorkflowsDraftNodesByNodeIdAgentComposerCandidates',
     path: '/apps/{app_id}/workflows/draft/nodes/{node_id}/agent-composer/candidates',
+    summary: 'Return candidates for the admitted workflow or snippet node',
     tags: ['console'],
   })
   .input(
@@ -4359,12 +4439,16 @@ export const candidates = {
   get: get70,
 }
 
+/**
+ * Copy the admitted node’s roster Agent into an inline Agent
+ */
 export const post58 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
     operationId: 'postAppsByAppIdWorkflowsDraftNodesByNodeIdAgentComposerCopyFromRoster',
     path: '/apps/{app_id}/workflows/draft/nodes/{node_id}/agent-composer/copy-from-roster',
+    summary: 'Copy the admitted node’s roster Agent into an inline Agent',
     tags: ['console'],
   })
   .input(
@@ -4386,12 +4470,16 @@ export const copyFromRoster = {
   post: post58,
 }
 
+/**
+ * Return the number of workflow nodes using the selected snapshot
+ */
 export const post59 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
     operationId: 'postAppsByAppIdWorkflowsDraftNodesByNodeIdAgentComposerImpact',
     path: '/apps/{app_id}/workflows/draft/nodes/{node_id}/agent-composer/impact',
+    summary: 'Return the number of workflow nodes using the selected snapshot',
     tags: ['console'],
   })
   .input(
@@ -4407,12 +4495,16 @@ export const impact = {
   post: post59,
 }
 
+/**
+ * Save the admitted workflow or snippet node’s configuration
+ */
 export const post60 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
     operationId: 'postAppsByAppIdWorkflowsDraftNodesByNodeIdAgentComposerSaveToRoster',
     path: '/apps/{app_id}/workflows/draft/nodes/{node_id}/agent-composer/save-to-roster',
+    summary: 'Save the admitted workflow or snippet node’s configuration',
     tags: ['console'],
   })
   .input(
@@ -4436,12 +4528,16 @@ export const saveToRoster = {
   post: post60,
 }
 
+/**
+ * Validate the configuration for the admitted workflow or snippet
+ */
 export const post61 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
     operationId: 'postAppsByAppIdWorkflowsDraftNodesByNodeIdAgentComposerValidate',
     path: '/apps/{app_id}/workflows/draft/nodes/{node_id}/agent-composer/validate',
+    summary: 'Validate the configuration for the admitted workflow or snippet',
     tags: ['console'],
   })
   .input(
@@ -4462,12 +4558,16 @@ export const validate = {
   post: post61,
 }
 
+/**
+ * Return the Composer state for the admitted workflow or snippet node
+ */
 export const get71 = oc
   .route({
     inputStructure: 'detailed',
     method: 'GET',
     operationId: 'getAppsByAppIdWorkflowsDraftNodesByNodeIdAgentComposer',
     path: '/apps/{app_id}/workflows/draft/nodes/{node_id}/agent-composer',
+    summary: 'Return the Composer state for the admitted workflow or snippet node',
     tags: ['console'],
   })
   .input(
@@ -4483,12 +4583,16 @@ export const get71 = oc
     app_not_found: { status: 404, data: zAppNotFoundError },
   })
 
+/**
+ * Save the admitted workflow or snippet node’s configuration
+ */
 export const put5 = oc
   .route({
     inputStructure: 'detailed',
     method: 'PUT',
     operationId: 'putAppsByAppIdWorkflowsDraftNodesByNodeIdAgentComposer',
     path: '/apps/{app_id}/workflows/draft/nodes/{node_id}/agent-composer',
+    summary: 'Save the admitted workflow or snippet node’s configuration',
     tags: ['console'],
   })
   .input(
@@ -4560,7 +4664,10 @@ export const post62 = oc
     }),
   )
   .output(zPostAppsByAppIdWorkflowsDraftNodesByNodeIdRunResponse)
-  .errors({ app_not_found: { status: 404, data: zAppNotFoundError } })
+  .errors({
+    app_not_found: { status: 404, data: zAppNotFoundError },
+    test_credentials_not_ready: { status: 400, data: zTestCredentialsNotReadyError },
+  })
 
 export const run8 = {
   post: post62,
@@ -4668,6 +4775,7 @@ export const post64 = oc
   .errors({
     app_not_found: { status: 404, data: zAppNotFoundError },
     rate_limit_error: { status: 429, data: zRateLimitError },
+    test_credentials_not_ready: { status: 400, data: zTestCredentialsNotReadyError },
   })
 
 export const run10 = {
@@ -4809,11 +4917,35 @@ export const systemVariables = {
 }
 
 /**
+ * Check all EndUser test credentials in the current saved draft. No request body or draft hash is required. Returns readiness without creating a Run or executing tools; existing workspace OAuth credentials may be refreshed. Actual test execution checks credentials again.
+ */
+export const post65 = oc
+  .route({
+    description:
+      'Check all EndUser test credentials in the current saved draft. No request body or draft hash is required. Returns readiness without creating a Run or executing tools; existing workspace OAuth credentials may be refreshed. Actual test execution checks credentials again.',
+    inputStructure: 'detailed',
+    method: 'POST',
+    operationId: 'postAppsByAppIdWorkflowsDraftTestCredentialsPreflight',
+    path: '/apps/{app_id}/workflows/draft/test-credentials/preflight',
+    tags: ['console'],
+  })
+  .input(z.object({ params: zPostAppsByAppIdWorkflowsDraftTestCredentialsPreflightPath }))
+  .output(zPostAppsByAppIdWorkflowsDraftTestCredentialsPreflightResponse)
+
+export const preflight = {
+  post: post65,
+}
+
+export const testCredentials = {
+  preflight,
+}
+
+/**
  * Poll for trigger events and execute full workflow when event arrives
  *
  * Poll for trigger events and execute full workflow when event arrives
  */
-export const post65 = oc
+export const post66 = oc
   .route({
     description: 'Poll for trigger events and execute full workflow when event arrives',
     inputStructure: 'detailed',
@@ -4836,7 +4968,7 @@ export const post65 = oc
   })
 
 export const run11 = {
-  post: post65,
+  post: post66,
 }
 
 /**
@@ -4844,7 +4976,7 @@ export const run11 = {
  *
  * Full workflow debug when the start node is a trigger
  */
-export const post66 = oc
+export const post67 = oc
   .route({
     description: 'Full workflow debug when the start node is a trigger',
     inputStructure: 'detailed',
@@ -4867,7 +4999,7 @@ export const post66 = oc
   })
 
 export const runAll = {
-  post: post66,
+  post: post67,
 }
 
 export const trigger2 = {
@@ -5033,7 +5165,7 @@ export const get81 = oc
  *
  * Sync draft workflow configuration
  */
-export const post67 = oc
+export const post68 = oc
   .route({
     description: 'Sync draft workflow configuration',
     inputStructure: 'detailed',
@@ -5057,7 +5189,7 @@ export const post67 = oc
 
 export const draft2 = {
   get: get81,
-  post: post67,
+  post: post68,
   conversationVariables: conversationVariables2,
   environmentVariables,
   externalAgentBindings,
@@ -5069,6 +5201,7 @@ export const draft2 = {
   run: run10,
   runs,
   systemVariables,
+  testCredentials,
   trigger: trigger2,
   variables: variables2,
 }
@@ -5076,7 +5209,7 @@ export const draft2 = {
 /**
  * Publish the draft as a reusable evaluation workflow
  */
-export const post68 = oc
+export const post69 = oc
   .route({
     description: 'Publish the draft as a reusable evaluation workflow',
     inputStructure: 'detailed',
@@ -5098,7 +5231,7 @@ export const post68 = oc
   })
 
 export const evaluation = {
-  post: post68,
+  post: post69,
 }
 
 /**
@@ -5123,7 +5256,7 @@ export const get82 = oc
 /**
  * Publish workflow
  */
-export const post69 = oc
+export const post70 = oc
   .route({
     inputStructure: 'detailed',
     method: 'POST',
@@ -5147,7 +5280,7 @@ export const post69 = oc
 
 export const publish = {
   get: get82,
-  post: post69,
+  post: post70,
   evaluation,
 }
 
@@ -5308,7 +5441,7 @@ export const triggers2 = {
 /**
  * Restore a published workflow version into the draft workflow
  */
-export const post70 = oc
+export const post71 = oc
   .route({
     description: 'Restore a published workflow version into the draft workflow',
     inputStructure: 'detailed',
@@ -5322,7 +5455,7 @@ export const post70 = oc
   .errors({ app_not_found: { status: 404, data: zAppNotFoundError } })
 
 export const restore = {
-  post: post70,
+  post: post71,
 }
 
 /**
@@ -5537,7 +5670,7 @@ export const get90 = oc
 /**
  * Create a new API key for an app
  */
-export const post71 = oc
+export const post72 = oc
   .route({
     description: 'Create a new API key for an app',
     inputStructure: 'detailed',
@@ -5556,7 +5689,7 @@ export const post71 = oc
 
 export const apiKeys = {
   get: get90,
-  post: post71,
+  post: post72,
   byApiKeyId,
 }
 
@@ -5582,7 +5715,7 @@ export const get91 = oc
 /**
  * Create a new application
  */
-export const post72 = oc
+export const post73 = oc
   .route({
     description: 'Create a new application',
     inputStructure: 'detailed',
@@ -5597,7 +5730,7 @@ export const post72 = oc
 
 export const apps = {
   get: get91,
-  post: post72,
+  post: post73,
   imports,
   recent,
   starred,

@@ -4,6 +4,7 @@ import type {
 } from '@dify/contracts/api/console/external-agents/types.gen'
 import type { ExternalAgentListItem } from '../roster/components/external-agent-list'
 import type { AppIconProps } from '@/app/components/base/app-icon'
+import { normalizeMime } from './mime-type'
 
 export type ExternalAgentSkill = {
   id: string
@@ -57,7 +58,7 @@ export function stringValue(value: unknown): string {
 }
 
 export function formatAgentMimeType(mode: string): string {
-  const mime = mode.toLowerCase().split(';')[0]?.trim()
+  const mime = normalizeMime(mode)
   switch (mime) {
     case 'text/plain':
       return 'Text'
@@ -112,6 +113,7 @@ export function toExternalAgentOverview(
   const card = asRecord(connection.card)
   const capabilities = asRecord(connection.capabilities)
   const provider = asRecord(card.provider)
+  const documentationUrl = URL.parse(stringValue(card.documentationUrl))
   const inputModes = stringValues(card.defaultInputModes)
   const outputModes = stringValues(card.defaultOutputModes)
   const skills = Array.isArray(card.skills) ? card.skills : []
@@ -162,6 +164,9 @@ export function toExternalAgentOverview(
     traceabilitySupported: capabilities.traceability_supported === true,
     provider: stringValue(provider.organization),
     version: stringValue(card.version),
-    documentationUrl: typeof card.documentationUrl === 'string' ? card.documentationUrl : null,
+    documentationUrl:
+      documentationUrl?.protocol === 'http:' || documentationUrl?.protocol === 'https:'
+        ? documentationUrl.href
+        : null,
   }
 }

@@ -5,6 +5,8 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { v4 as uuid4 } from 'uuid'
 import { consoleQuery } from '@/service/console'
+import { formatFileSize } from '@/utils/format'
+import { normalizeMime } from '../../mime-type'
 import { localFileMime, suggestedLinkFile } from './file-limits'
 
 export type TestAgentAttachment = {
@@ -65,17 +67,17 @@ export function useTestAgentFiles({
   }, [])
   const paste = useMutation(
     consoleQuery.externalAgents.byAgentId.testFiles.pasteLink.post.mutationOptions({
-      context: { silent: true },
+      meta: { errorToast: false },
     }),
   )
   const upload = useMutation(
     consoleQuery.externalAgents.byAgentId.testFiles.post.mutationOptions({
-      context: { silent: true },
+      meta: { errorToast: false },
     }),
   )
   const release = useMutation(
     consoleQuery.externalAgents.byAgentId.testFiles.byLeaseId.delete.mutationOptions({
-      context: { silent: true },
+      meta: { errorToast: false },
     }),
   )
   const attachments = items.filter((item) => item.pageSessionId === pageSessionId)
@@ -123,7 +125,12 @@ export function useTestAgentFiles({
       }
       if (preparationsRef.current.get(id) !== preparation) return
       const previousSize = itemsRef.current.find((item) => item.id === id)?.size ?? 0
-      const invalid = validate(lease.media_type, lease.size, 0, lease.size - previousSize)
+      const invalid = validate(
+        normalizeMime(lease.media_type),
+        lease.size,
+        0,
+        lease.size - previousSize,
+      )
       if (invalid) {
         releaseLease(lease)
         throw new Error(invalid)
@@ -183,20 +190,17 @@ export function useTestAgentFiles({
       : currentRules.maxDocumentBytes
     if (size > cap)
       return t(($) => $['external.overview.testRun.fileSizeLimit'], {
-        size: `${cap.toLocaleString()} B`,
+        size: formatFileSize(cap),
       })
     if (currentItems.reduce((sum, item) => sum + item.size, 0) + total > currentRules.maxTotalBytes)
       return t(($) => $['external.overview.testRun.fileTotalLimit'], {
-        size: `${currentRules.maxTotalBytes.toLocaleString()} B`,
+        size: formatFileSize(currentRules.maxTotalBytes),
       })
     return null
   }
   function pasteLink(url: string) {
     const error = validate(undefined, 0, 1, 0)
-    if (error) {
-      setFailure(error)
-      return false
-    }
+    if (error) return error
     setFailure(null)
     const id = uuid4()
     const filename =
@@ -217,7 +221,7 @@ export function useTestAgentFiles({
       { id, name: filename, pageSessionId, size: 0, state: 'uploading' },
     ])
     void prepare(id, preparation)
-    return true
+    return null
   }
   function uploadFiles(files: File[]) {
     if (!files.length) return false
@@ -300,7 +304,7 @@ export function useTestAgentFiles({
     if (attachments.some((item) => item.state !== 'ready' || !item.lease)) return null
     for (const item of attachments) {
       if (!item.lease) return null
-      const error = validate(item.lease.media_type, item.lease.size, 0, 0)
+      const error = validate(normalizeMime(item.lease.media_type), item.lease.size, 0, 0)
       if (error) {
         setFailure(error)
         return null
@@ -317,7 +321,7 @@ export function useTestAgentFiles({
     if (rules && attachments.reduce((sum, item) => sum + item.size, 0) > rules.maxTotalBytes) {
       setFailure(
         t(($) => $['external.overview.testRun.fileTotalLimit'], {
-          size: `${rules.maxTotalBytes.toLocaleString()} B`,
+          size: formatFileSize(rules.maxTotalBytes),
         }),
       )
       return null

@@ -2,9 +2,8 @@ import type { WorkflowResponse } from '@dify/contracts/api/console/apps/types.ge
 import type { SnippetWorkflowResponse } from '@dify/contracts/api/console/snippets/types.gen'
 import type { EditorResource } from '@/app/components/workflow/editor-resource/resource'
 import { mutationOptions, skipToken } from '@tanstack/react-query'
-import { getExternalAgentInvocationId } from '@/app/components/workflow/nodes/agent-v2/execution'
 import { consoleClient, consoleQuery } from '@/service/console'
-import { getHttpErrorStatus } from '@/service/http-error'
+import { isNotFoundError } from '@/service/http-error'
 
 const WORKFLOW_VERSIONS_PAGE_SIZE = 10
 
@@ -44,21 +43,17 @@ export function workflowRunHistoryQueryOptions(resource: EditorResource) {
       return resource.mode === 'advanced-chat'
         ? consoleQuery.apps.byAppId.advancedChat.workflowRuns.get.queryOptions({
             input: { params: { app_id: resource.appId } },
-            staleTime: 0,
           })
         : consoleQuery.apps.byAppId.workflowRuns.get.queryOptions({
             input: { params: { app_id: resource.appId } },
-            staleTime: 0,
           })
     case 'knowledge-pipeline':
       return consoleQuery.rag.pipelines.byPipelineId.workflowRuns.get.queryOptions({
         input: { params: { pipeline_id: resource.pipelineId } },
-        staleTime: 0,
       })
     case 'snippet':
       return consoleQuery.snippets.bySnippetId.workflowRuns.get.queryOptions({
         input: { params: { snippet_id: resource.snippetId } },
-        staleTime: 0,
       })
   }
 }
@@ -141,51 +136,50 @@ export function workflowVersionHistoryKey(resource: EditorResource) {
   }
 }
 
-export function lastRunQueryOptions(
-  resource: EditorResource,
-  nodeId: string,
-  expectedExecutionId?: string,
+/**
+ * A node that never ran answers 404, which the panel shows as "no last run" (`null`). Any other
+ * failure is reported by the query cache.
+ */
+function withMissingLastRunAsNull<TContext, TData, TOptions extends object>(
+  options: TOptions & { queryFn: (context: TContext) => TData | Promise<TData> },
 ) {
+  return {
+    ...options,
+    queryFn: async (context: TContext): Promise<TData | null> => {
+      try {
+        return await options.queryFn(context)
+      } catch (error) {
+        if (isNotFoundError(error)) return null
+        throw error
+      }
+    },
+  }
+}
+
+export function lastRunQueryOptions(resource: EditorResource, nodeId: string) {
   switch (resource.kind) {
     case 'app':
-      return consoleQuery.apps.byAppId.workflows.draft.nodes.byNodeId.lastRun.get.queryOptions({
-        input: { params: { app_id: resource.appId, node_id: nodeId } },
-        retry: 0,
-        context: { silent: true },
-        select: (execution) =>
-          expectedExecutionId && execution.id !== expectedExecutionId ? undefined : execution,
-        refetchInterval: (query) => {
-          const execution = query.state.data
-          if (query.state.error) {
-            if ([401, 403, 404, 410].includes(getHttpErrorStatus(query.state.error) ?? 0))
-              return false
-            return expectedExecutionId || (execution && getExternalAgentInvocationId(execution))
-              ? 1_500
-              : false
-          }
-          if (expectedExecutionId && execution && execution.id !== expectedExecutionId) return 1_500
-          return execution &&
-            getExternalAgentInvocationId(execution) &&
-            ['paused', 'running'].includes(execution.status ?? '')
-            ? 1_500
-            : false
-        },
-      })
-    case 'knowledge-pipeline':
-      return consoleQuery.rag.pipelines.byPipelineId.workflows.draft.nodes.byNodeId.lastRun.get.queryOptions(
-        {
-          input: { params: { pipeline_id: resource.pipelineId, node_id: nodeId } },
+      return withMissingLastRunAsNull(
+        consoleQuery.apps.byAppId.workflows.draft.nodes.byNodeId.lastRun.get.queryOptions({
+          input: { params: { app_id: resource.appId, node_id: nodeId } },
           retry: 0,
-          context: { silent: true },
-        },
+        }),
+      )
+    case 'knowledge-pipeline':
+      return withMissingLastRunAsNull(
+        consoleQuery.rag.pipelines.byPipelineId.workflows.draft.nodes.byNodeId.lastRun.get.queryOptions(
+          {
+            input: { params: { pipeline_id: resource.pipelineId, node_id: nodeId } },
+            retry: 0,
+          },
+        ),
       )
     case 'snippet':
-      return consoleQuery.snippets.bySnippetId.workflows.draft.nodes.byNodeId.lastRun.get.queryOptions(
-        {
+      return withMissingLastRunAsNull(
+        consoleQuery.snippets.bySnippetId.workflows.draft.nodes.byNodeId.lastRun.get.queryOptions({
           input: { params: { snippet_id: resource.snippetId, node_id: nodeId } },
           retry: 0,
-          context: { silent: true },
-        },
+        }),
       )
   }
 }
@@ -231,23 +225,22 @@ export function sysVarValuesQueryOptions(resource: EditorResource | undefined) {
 
 export function restoreWorkflowMutationOptions(resource: EditorResource) {
   return mutationOptions({
+    // Callers show their own restore failure message.
+    meta: { errorToast: false },
     mutationFn: (versionId: string) => {
       switch (resource.kind) {
         case 'app':
-          return consoleClient.apps.byAppId.workflows.byWorkflowId.restore.post(
-            { params: { app_id: resource.appId, workflow_id: versionId } },
-            { context: { silent: true } },
-          )
+          return consoleClient.apps.byAppId.workflows.byWorkflowId.restore.post({
+            params: { app_id: resource.appId, workflow_id: versionId },
+          })
         case 'knowledge-pipeline':
-          return consoleClient.rag.pipelines.byPipelineId.workflows.byWorkflowId.restore.post(
-            { params: { pipeline_id: resource.pipelineId, workflow_id: versionId } },
-            { context: { silent: true } },
-          )
+          return consoleClient.rag.pipelines.byPipelineId.workflows.byWorkflowId.restore.post({
+            params: { pipeline_id: resource.pipelineId, workflow_id: versionId },
+          })
         case 'snippet':
-          return consoleClient.snippets.bySnippetId.workflows.byWorkflowId.restore.post(
-            { params: { snippet_id: resource.snippetId, workflow_id: versionId } },
-            { context: { silent: true } },
-          )
+          return consoleClient.snippets.bySnippetId.workflows.byWorkflowId.restore.post({
+            params: { snippet_id: resource.snippetId, workflow_id: versionId },
+          })
       }
     },
   })

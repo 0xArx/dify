@@ -218,10 +218,7 @@ def _build_pydantic_ai_tool(
             return call_limit.result(reservation, observation, failed=failed)
         return observation
 
-    async def prepare_tool_definition(_ctx: RunContext[Deps], tool_def: ToolDefinition) -> ToolDefinition | None:
-        """Hide an exhausted operation on subsequent model turns without spending quota."""
-        if call_limit is not None and not await call_limit.available(_ctx):
-            return None
+    def prepare_tool_definition(_ctx: RunContext[Deps], tool_def: ToolDefinition) -> ToolDefinition:
         return replace(tool_def, parameters_json_schema=tool_schema, strict=PLUGIN_TOOL_STRICT)
 
     return Tool(
@@ -266,8 +263,14 @@ async def _prepare_tool_arguments(
             raise ValueError(f"tool parameter {parameter.name} not found in tool config")
         else:
             continue
+        parameter_type = parameter.type
+        if parameter.multiple and parameter_type in {
+            DifyPluginToolParameterType.SELECT,
+            DifyPluginToolParameterType.DYNAMIC_SELECT,
+        }:
+            parameter_type = DifyPluginToolParameterType.ARRAY
         prepared_arguments[parameter.name] = await _cast_tool_parameter_value(
-            parameter.type,
+            parameter_type,
             value,
             file_context=file_context,
         )

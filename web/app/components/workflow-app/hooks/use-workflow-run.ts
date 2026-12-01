@@ -1,3 +1,4 @@
+import type { WorkflowRunDetailResponse } from '@dify/contracts/api/console/apps/types.gen'
 import type { HandleRunOptions } from './use-workflow-run-utils'
 import type { AudioPlayer } from '@/app/components/base/audio-btn/audio'
 import type { WorkflowRunCallbacks } from '@/app/components/workflow/hooks-store'
@@ -18,6 +19,7 @@ import {
   workflowAppIdentityAtom,
 } from '@/app/components/workflow/editor-resource/state'
 import { TriggerType } from '@/app/components/workflow/header/test-run-menu'
+import { useCollaborativeWorkflow } from '@/app/components/workflow/hooks/use-collaborative-workflow'
 import { useSetWorkflowVarsWithValue } from '@/app/components/workflow/hooks/use-fetch-workflow-inspect-vars'
 import { useWorkflowRunEvent } from '@/app/components/workflow/hooks/use-workflow-run-event/use-workflow-run-event'
 import { useWorkflowUpdate } from '@/app/components/workflow/hooks/use-workflow-update'
@@ -120,6 +122,7 @@ type DoSyncWorkflowDraft = ReturnType<typeof useNodesSyncDraft>['doSyncWorkflowD
 
 const useWorkflowRunBase = (doSyncWorkflowDraft: DoSyncWorkflowDraft) => {
   const store = useStoreApi()
+  const collaborativeWorkflow = useCollaborativeWorkflow()
   const workflowStore = useWorkflowStore()
   const reactflow = useReactFlow()
   const featuresStore = useFeaturesStore()
@@ -145,21 +148,27 @@ const useWorkflowRunBase = (doSyncWorkflowDraft: DoSyncWorkflowDraft) => {
 
   const { fetchInspectVars } = useSetWorkflowVarsWithValue()
   const externalCallbacksRef = useRef<WorkflowRunCallbacks>({})
+  const resumeAfterExternalWaitRef = useRef<(runId: string) => void>(undefined)
   const updateExternalRunSnapshot = useCallback<
     NonNullable<WorkflowRunCallbacks['onExternalWorkflowSnapshot']>
   >((run, executions) => {
     externalCallbacksRef.current.onExternalWorkflowSnapshot?.(run, executions)
   }, [])
-  const completeExternalWaitRun = useCallback(() => {
-    void fetchInspectVars({})
-    invalidAllLastRun()
-    invalidateRunHistory()
-    externalCallbacksRef.current.onCompleted?.(false)
-  }, [fetchInspectVars, invalidAllLastRun, invalidateRunHistory])
+  const completeExternalWaitRun = useCallback(
+    (run: WorkflowRunDetailResponse) => {
+      void fetchInspectVars({})
+      invalidAllLastRun()
+      invalidateRunHistory()
+      const failed = run.status === 'failed' || run.status === 'stopped'
+      externalCallbacksRef.current.onCompleted?.(failed, run.error ?? undefined)
+    },
+    [fetchInspectVars, invalidAllLastRun, invalidateRunHistory],
+  )
   const discardExternalWaitRun = useExternalWaitRun(
     appId,
     completeExternalWaitRun,
     updateExternalRunSnapshot,
+    (runId) => resumeAfterExternalWaitRef.current?.(runId),
   )
 
   const abortControllerRef = useRef<AbortController | null>(null)
@@ -230,15 +239,16 @@ const useWorkflowRunBase = (doSyncWorkflowDraft: DoSyncWorkflowDraft) => {
       const runMode = options?.mode ?? TriggerType.UserInput
       discardExternalWaitRun()
       externalCallbacksRef.current = callback ?? {}
+      resumeAfterExternalWaitRef.current = undefined
       const resolvedParams: WorkflowRunParams = params ?? {}
-      const { getNodes, setNodes } = store.getState()
+      const { getNodes } = store.getState()
       const newNodes = produce(getNodes(), (draft: Node[]) => {
         draft.forEach((node) => {
           node.data.selected = false
           node.data._runningStatus = undefined
         })
       })
-      setNodes(newNodes)
+      collaborativeWorkflow.setNodes(newNodes, false)
       await doSyncWorkflowDraft()
 
       const {
@@ -429,6 +439,9 @@ const useWorkflowRunBase = (doSyncWorkflowDraft: DoSyncWorkflowDraft) => {
         callbacks: userCallbacks,
         restCallback,
         getOrCreatePlayer,
+        registerResume: (resume) => {
+          resumeAfterExternalWaitRef.current = resume
+        },
       })
 
       if (isDebuggableTriggerType(runMode)) {
@@ -463,6 +476,9 @@ const useWorkflowRunBase = (doSyncWorkflowDraft: DoSyncWorkflowDraft) => {
         restCallback,
         baseSseOptions,
         player,
+        registerResume: (resume) => {
+          resumeAfterExternalWaitRef.current = resume
+        },
         setAbortController: (controller) => {
           abortControllerRef.current = controller
         },
@@ -471,6 +487,7 @@ const useWorkflowRunBase = (doSyncWorkflowDraft: DoSyncWorkflowDraft) => {
       streamEvents(request, finalCallbacks)
     },
     [
+      collaborativeWorkflow,
       store,
       doSyncWorkflowDraft,
       workflowStore,

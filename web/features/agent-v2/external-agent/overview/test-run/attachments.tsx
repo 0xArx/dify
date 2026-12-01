@@ -1,7 +1,7 @@
+import type { PopoverActions } from '@langgenius/dify-ui/popover'
 import type { TestFileRules } from './file-limits'
 import type { TestAgentAttachment } from './use-test-files'
 import { Button } from '@langgenius/dify-ui/button'
-import { cn } from '@langgenius/dify-ui/cn'
 import { Field, FieldError, FieldLabel } from '@langgenius/dify-ui/field'
 import { Fieldset, FieldsetLegend } from '@langgenius/dify-ui/fieldset'
 import { Form } from '@langgenius/dify-ui/form'
@@ -26,13 +26,14 @@ export function TestAgentAttachments({
   rules: TestFileRules | null
   failure: string | null
   disabled: boolean
-  onPaste: (url: string) => boolean
+  onPaste: (url: string) => string | null
   onUpload: (files: File[]) => boolean
   onRetry: (id: string) => void
   onRemove: (id: string) => void
 }) {
   const { t } = useTranslation(['agentRoster', 'common'])
-  const [linkOpen, setLinkOpen] = useState(false)
+  const [pasteError, setPasteError] = useState<string | null>(null)
+  const linkActionsRef = useRef<PopoverActions>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const supportedTypesId = useId()
   const supportedTypes = rules?.fileTypes
@@ -80,7 +81,12 @@ export function TestAgentAttachments({
           <span aria-hidden className="i-ri-upload-cloud-2-line size-4 shrink-0" />
           {t(($) => $['external.overview.localUpload'])}
         </Button>
-        <Popover open={linkOpen} onOpenChange={setLinkOpen}>
+        <Popover
+          actionsRef={linkActionsRef}
+          onOpenChangeComplete={(open) => {
+            if (!open) setPasteError(null)
+          }}
+        >
           <PopoverTrigger
             render={
               <Button
@@ -103,7 +109,9 @@ export function TestAgentAttachments({
             <Form<{ url: string }>
               className="space-y-3"
               onFormSubmit={(values) => {
-                if (onPaste(values.url.trim())) setLinkOpen(false)
+                const error = onPaste(values.url.trim())
+                setPasteError(error)
+                if (!error) linkActionsRef.current?.close()
               }}
             >
               <Field
@@ -118,6 +126,12 @@ export function TestAgentAttachments({
                 <Input inputMode="url" autoComplete="off" />
                 <FieldError />
               </Field>
+              <p
+                role="alert"
+                className={pasteError ? 'system-xs-regular text-text-destructive' : 'sr-only'}
+              >
+                {pasteError}
+              </p>
               <div className="flex justify-end">
                 <Button type="submit" variant="primary">
                   {t(($) => $['operation.add'], { ns: 'common' })}
@@ -127,15 +141,17 @@ export function TestAgentAttachments({
           </PopoverContent>
         </Popover>
       </div>
-      {hint && (
+      {failure && (
         <p
           id={supportedTypesId}
-          role={failure ? 'alert' : undefined}
-          className={cn(
-            'mt-1 system-xs-regular',
-            failure ? 'text-text-destructive' : 'text-text-tertiary',
-          )}
+          role="alert"
+          className="mt-1 system-xs-regular text-text-destructive"
         >
+          {failure}
+        </p>
+      )}
+      {!failure && hint && (
+        <p id={supportedTypesId} className="mt-1 system-xs-regular text-text-tertiary">
           {hint}
         </p>
       )}
@@ -156,6 +172,13 @@ export function TestAgentAttachments({
                 />
                 <span className="min-w-0 flex-1 system-xs-regular break-all text-text-secondary">
                   {attachment.name}
+                </span>
+                <span className="sr-only">
+                  {attachment.state === 'uploading'
+                    ? t(($) => $.loading, { ns: 'common' })
+                    : attachment.state === 'ready'
+                      ? t(($) => $['operation.added'], { ns: 'common' })
+                      : t(($) => $.error, { ns: 'common' })}
                 </span>
                 {attachment.state === 'error' && (
                   <Button

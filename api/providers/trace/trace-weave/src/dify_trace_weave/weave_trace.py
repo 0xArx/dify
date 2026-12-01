@@ -5,7 +5,6 @@ from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast, override
 
-from sqlalchemy.orm import sessionmaker
 from weave.trace_server.trace_server_interface import (
     CallEndReq,
     CallStartReq,
@@ -28,14 +27,14 @@ from core.ops.entities.trace_entity import (
     WorkflowTraceInfo,
 )
 from core.ops.exceptions import RetryableTraceDispatchError
-from core.repositories import DifyCoreRepositoryFactory
+from core.ops.unified_trace.trace_builder import RepositoryWorkflowExecutionLoader
 from dify_trace_weave.config import WeaveConfig
 from dify_trace_weave.configuration import console_url, project_url, verify_configuration
 from dify_trace_weave.entities.weave_trace_entity import WeaveTraceModel
 from dify_trace_weave.transport import TraceServer, resolve_project
 from extensions.ext_database import db
 from graphon.enums import BuiltinNodeTypes, WorkflowNodeExecutionMetadataKey
-from models import EndUser, MessageFile, WorkflowNodeExecutionTriggeredFrom
+from models import EndUser, MessageFile
 from services.tracing.provider_common import endpoint
 from services.tracing.provider_dispatch import TraceExportUncertainError
 
@@ -168,27 +167,7 @@ class WeaveDataTrace(BaseTraceInstance):
 
         self.start_call(workflow_run, parent_run_id=trace_info.message_id)
 
-        # through workflow_run_id get all_nodes_execution using repository
-        session_factory = sessionmaker(bind=db.engine)
-        # Find the app's creator account
-        app_id = trace_info.metadata.get("app_id")
-        if not app_id:
-            raise ValueError("No app_id found in trace_info metadata")
-
-        service_account = self.get_service_account_with_tenant(app_id)
-
-        workflow_node_execution_repository = DifyCoreRepositoryFactory.create_workflow_node_execution_repository(
-            session_factory=session_factory,
-            tenant_id=trace_info.tenant_id,
-            user=service_account,
-            app_id=app_id,
-            triggered_from=WorkflowNodeExecutionTriggeredFrom.WORKFLOW_RUN,
-        )
-
-        # Get all executions for this workflow run
-        workflow_node_executions = workflow_node_execution_repository.get_by_workflow_execution(
-            workflow_execution_id=trace_info.workflow_run_id
-        )
+        workflow_node_executions = RepositoryWorkflowExecutionLoader(self.get_service_account_with_tenant)(trace_info)
 
         # rearrange workflow_node_executions by starting time
         workflow_node_executions = sorted(workflow_node_executions, key=lambda x: x.created_at)

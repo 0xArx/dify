@@ -270,6 +270,68 @@ it.each([
   expect(fake.console.externalAgents.byAgentId.tests.post).toHaveBeenCalledTimes(1)
 })
 
+it('recovers from consecutive temporary status errors and stops polling at completion', async () => {
+  usePollClock()
+  const read = fake.console.externalAgents.byAgentId.tests.byInvocationId.get
+  read
+    .mockRejectedValueOnce(apiError({ status: 502, message: 'Bad Gateway' }))
+    .mockRejectedValueOnce(apiError({ status: 500, message: 'Temporary service failure' }))
+    .mockResolvedValueOnce(testResult('succeeded'))
+  const rendered = await openAndRun()
+  await expect
+    .element(panel().getByRole('button', { name: 'Stop test', exact: true }))
+    .toBeEnabled()
+
+  for (const [elapsed, count] of [
+    [1_500, 1],
+    [5_000, 2],
+  ] as const) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(elapsed)
+    })
+    await expect.poll(() => read.mock.calls.length).toBe(count)
+    await expect.poll(() => rendered.queryClient.isFetching()).toBe(0)
+    await expect.element(panel().getByRole('status')).toMatchTextContent('Running')
+    await expect.element(panel().getByRole('alert')).not.toBeInTheDocument()
+  }
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5_000)
+  })
+  await expect.element(resultPanel()).toHaveTextContent('Result supplied by the agent.')
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10_000)
+  })
+  expect(read).toHaveBeenCalledTimes(3)
+  expect(fake.console.externalAgents.byAgentId.tests.post).toHaveBeenCalledTimes(1)
+})
+
+it('lets the user unlock the form after an unknown start and only starts a new test on submit', async () => {
+  const start = fake.console.externalAgents.byAgentId.tests.post
+  start
+    .mockRejectedValueOnce(networkError())
+    .mockRejectedValueOnce(apiError({ status: 502, message: 'Bad Gateway' }))
+    .mockResolvedValueOnce(testResult('succeeded'))
+  await openAndRun()
+  await expect.element(task()).toHaveAttribute('readonly')
+  await runButton().click()
+  await expect.element(task()).toHaveAttribute('readonly')
+  await panel().getByRole('button', { name: 'Discard and start over', exact: true }).click()
+  await expect.element(task()).not.toHaveAttribute('readonly')
+  await expect.element(task()).toHaveFocus()
+  expect(start).toHaveBeenCalledTimes(2)
+  expect(start.mock.calls[1]?.[0].body).toEqual(start.mock.calls[0]?.[0].body)
+  await task().fill('A different test after discarding the previous request.')
+  await runButton().click()
+  await expect.element(resultPanel()).toHaveTextContent('Result supplied by the agent.')
+  expect(start.mock.calls[2]?.[0].body.task_text).toBe(
+    'A different test after discarding the previous request.',
+  )
+  expect(start.mock.calls[2]?.[0].body.idempotency_key).not.toBe(
+    start.mock.calls[0]?.[0].body.idempotency_key,
+  )
+})
+
 it('does not render failure diagnostics from metadata on a successful result', async () => {
   fake.console.externalAgents.byAgentId.tests.post.mockResolvedValueOnce(
     failedReply('message_context_id_missing', {
@@ -280,6 +342,23 @@ it('does not render failure diagnostics from metadata on a successful result', a
   await openAndRun()
   await expect.element(resultPanel()).toHaveTextContent('Successful reply.')
   await expect.element(resultPanel()).not.toMatchTextContent(maintainerAction)
+})
+
+it('announces a completed test in an existing polite region while the drawer is open', async () => {
+  fake.console.externalAgents.byAgentId.tests.post.mockResolvedValueOnce(testResult('succeeded'))
+  const rendered = await renderTestPanel()
+  onTestFinished(async () => {
+    await rendered.unmount()
+    rendered.queryClient.clear()
+  })
+  await page.getByRole('button', { name: 'Test agent', exact: true }).click()
+  // The live region is deliberately registered before it contains a status.
+  const liveRegion = panel().element().querySelector('[aria-live="polite"][aria-atomic="true"]')
+  expect(liveRegion).toBeEmptyDOMElement()
+  await task().fill('Run a test that completes immediately.')
+  await runButton().click()
+  await expect.poll(() => liveRegion?.textContent).toBe('Agent test finished.')
+  expect(liveRegion).toBeInTheDocument()
 })
 
 it.each([

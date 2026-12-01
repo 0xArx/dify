@@ -18,13 +18,13 @@ from core.app.app_config.entities import ModelConfigEntity
 from core.plugin.impl.agent import PluginAgentClient
 from core.plugin.impl.plugin import PluginInstaller
 from core.plugin.impl.tool import PluginToolManager
-from core.rag.entities.retrieval_settings import RerankingModelConfig, WeightedScoreConfig
 from core.tools.entities.tool_entities import ToolParameter
 from core.workflow.nodes.agent.entities import AgentNodeData
 from graphon.nodes.llm.entities import ModelConfig
 from graphon.nodes.tool.entities import ToolNodeData
 from models.agent_config_entities import AgentSoulConfig
 from models.provider_ids import ModelProviderID
+from services.knowledge.entities.retrieval_settings import RerankingModelConfig, WeightedScoreConfig
 from services.model_billing_dependency_inventory import (
     AgentModelSelectors,
     ClassicModelSelectors,

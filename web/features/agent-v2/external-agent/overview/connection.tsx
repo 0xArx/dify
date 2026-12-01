@@ -1,4 +1,5 @@
 import type { ExternalAgentOverview } from '../model'
+import { Avatar, AvatarFallback, AvatarImage } from '@langgenius/dify-ui/avatar'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@langgenius/dify-ui/collapsible'
 import { Infotip, InfotipContent, InfotipTrigger } from '@langgenius/dify-ui/infotip'
 import { Switch } from '@langgenius/dify-ui/switch'
@@ -7,7 +8,9 @@ import { useAtomValue } from 'jotai'
 import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
 import { isCurrentWorkspaceManagerAtom } from '@/context/workspace-state'
+import { userProfileQueryOptions } from '@/features/account-profile/client'
 import { consoleQuery } from '@/service/console'
+import { getAvatarInitial } from '@/utils/avatar'
 import { EditExternalAgentConnection } from './edit-connection'
 
 export type ExternalAgentConnectionProps = {
@@ -21,22 +24,25 @@ export function ExternalAgentConnection(props: ExternalAgentConnectionProps) {
   const canManage = useAtomValue(isCurrentWorkspaceManagerAtom)
   const verificationId = useId()
   const tracingId = useId()
+  const profile = useQuery(userProfileQueryOptions())
   const members = useQuery(consoleQuery.workspaces.current.members.get.queryOptions({ input: {} }))
-  const connectedBy =
-    members.data?.accounts.find((member) => member.id === overview.connectedBy)?.name ??
-    overview.connectedBy
+  const connectedMember = members.data?.accounts.find(
+    (member) => member.id === overview.connectedBy,
+  )
+  const connectedBy = connectedMember?.name ?? overview.connectedBy
   const tracing = useMutation(
     consoleQuery.externalAgents.byAgentId.tracing.put.mutationOptions({
-      context: { silent: true },
+      meta: { errorToast: false },
     }),
   )
-  const verifiedDate = overview.verifiedAt
+  const verifiedAt = overview.verifiedAt ? Date.parse(overview.verifiedAt) : Number.NaN
+  const verifiedDate = Number.isFinite(verifiedAt)
     ? new Intl.DateTimeFormat(i18n.language, {
         year: 'numeric',
         month: 'short',
         day: 'numeric',
-        timeZone: 'UTC',
-      }).format(new Date(overview.verifiedAt))
+        timeZone: profile.data?.profile.timezone || undefined,
+      }).format(verifiedAt)
     : null
 
   return (
@@ -96,20 +102,26 @@ export function ExternalAgentConnection(props: ExternalAgentConnectionProps) {
                 </Infotip>
               </dt>
               <dd className="text-text-secondary">
-                {verifiedDate
-                  ? t(($) => $['external.overview.verifiedAt'], { date: verifiedDate })
-                  : '—'}
+                {verifiedDate ? (
+                  <time dateTime={new Date(verifiedAt).toISOString()}>
+                    {t(($) => $['external.overview.verifiedAt'], { date: verifiedDate })}
+                  </time>
+                ) : (
+                  '—'
+                )}
               </dd>
             </div>
             <div className="grid grid-cols-[minmax(0,46%)_minmax(0,1fr)] gap-3 py-0.5">
               <dt className="text-text-tertiary">{t(($) => $['external.overview.connectedBy'])}</dt>
               <dd className="flex items-center gap-1.5 text-text-secondary">
-                <span
-                  aria-hidden
-                  className="flex size-4 shrink-0 items-center justify-center rounded-full border border-divider-regular bg-components-icon-bg-indigo-soft text-[10px] text-util-colors-indigo-indigo-600"
-                >
-                  {connectedBy.charAt(0)}
-                </span>
+                <Avatar aria-hidden size="xxs" className="border border-divider-regular">
+                  <AvatarFallback className="bg-components-icon-bg-indigo-soft text-util-colors-indigo-indigo-600">
+                    {getAvatarInitial(connectedBy)}
+                  </AvatarFallback>
+                  {connectedMember?.avatar_url && (
+                    <AvatarImage src={connectedMember.avatar_url} alt="" />
+                  )}
+                </Avatar>
                 {connectedBy}
               </dd>
             </div>

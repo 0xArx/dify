@@ -33,6 +33,7 @@ import { useCanCreateAgents } from '@/features/agent-v2/permissions'
 import useTimestamp from '@/hooks/use-timestamp'
 import Link from '@/next/link'
 import { consoleQuery } from '@/service/console'
+import { useRequestErrorDescriber } from '@/service/use-request-error-message'
 import { getAdjacentFocusTargets } from '@/utils/get-adjacent-focus-targets'
 import { AgentRosterSkeleton } from './agent-roster-skeleton'
 import { AgentRosterTags } from './agent-roster-tags'
@@ -295,7 +296,7 @@ function AgentRosterItem({
                 href={`/agents/${agent.id}/${defaultSection}`}
                 aria-labelledby={nameId}
                 aria-describedby={accessibleDescriptionIds || undefined}
-                className={cn(cardClassName, 'cursor-pointer touch-manipulation')}
+                className={cn(cardClassName, 'touch-manipulation')}
               >
                 {cardContent}
               </Link>
@@ -419,6 +420,7 @@ export function AgentRosterList({
 }: AgentRosterListProps) {
   const { t } = useTranslation(['agentRoster'])
   const { t: tCommon } = useTranslation(['common'])
+  const describeRequestError = useRequestErrorDescriber()
   const isBusy = state.status === 'pending' || (state.status === 'ready' && state.isFetching)
   const [deleteDialog] = useState(() => createAlertDialogHandle<DeleteAgentDialogPayload>())
   const [editDialog] = useState(() => createDialogHandle<AgentAppPartial>())
@@ -427,7 +429,9 @@ export function AgentRosterList({
   const agentCopy = useMutation(consoleQuery.agent.byAgentId.copy.post.mutationOptions())
   const regionRef = useRef<HTMLDivElement>(null)
   const deletion = useMutation(
-    consoleQuery.agent.byAgentId.delete.mutationOptions({ context: { silent: true } }),
+    consoleQuery.agent.byAgentId.delete.mutationOptions({
+      meta: { errorToast: false },
+    }),
   )
 
   return (
@@ -455,10 +459,10 @@ export function AgentRosterList({
           ) : (
             <AgentRosterPlaceholderState
               role="status"
-              title={t(($) => $['external.emptySearch'])}
-              description={t(($) => $['external.emptySearchDescription'])}
+              title={t(($) => $['roster.emptySearch'])}
+              description={t(($) => $['roster.emptySearchDescription'])}
               action={{
-                label: t(($) => $['external.clearFilters']),
+                label: t(($) => $['roster.clearFilters']),
                 onClick: state.emptyState.onClearFilters,
               }}
             />
@@ -590,7 +594,14 @@ export function AgentRosterList({
               <DeleteAgentForm
                 agentName={payload.name}
                 isPending={deletion.isPending}
-                error={deletion.isError ? t(($) => $['roster.deleteFailed']) : undefined}
+                error={
+                  deletion.isError
+                    ? describeRequestError(
+                        deletion.error,
+                        t(($) => $['roster.deleteFailed']),
+                      )
+                    : undefined
+                }
                 onSubmit={() => {
                   if (deletion.isPending) return
                   deletion.mutate(

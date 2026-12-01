@@ -22,6 +22,7 @@ from enums import DeploymentEdition
 from extensions.ext_redis import redis_client
 from models import TenantCreditPool
 from models.enums import ProviderQuotaType
+from services.errors.billing import BillingUpstreamUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -262,6 +263,16 @@ class CreditPoolService:
         if not pool:
             return False
         return pool.has_sufficient_credits(credits_required)
+
+    @classmethod
+    def get_pool_if_available(cls, *, tenant_id: str, pool_type: str | ProviderQuotaType) -> CreditPoolBalance | None:
+        """Read a balance for provider discovery or display; an outage is neither zero nor unlimited."""
+        try:
+            pool = cls.get_pool(tenant_id=tenant_id, pool_type=pool_type)
+            return pool if isinstance(pool, CreditPoolBalance) else None
+        except BillingUpstreamUnavailableError as exc:
+            logger.warning("Billing balance unavailable for workspace %s, pool %s: %s", tenant_id, pool_type, exc)
+            return None
 
     @classmethod
     def reserve_credits(

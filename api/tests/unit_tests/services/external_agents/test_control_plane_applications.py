@@ -32,6 +32,7 @@ from models.external_agent import (
     ExternalAgentVerification,
 )
 from models.external_agent_trace import ExternalAgentDataTombstone, ExternalAgentTraceUsageSummary
+from models.knowledge_fs import KnowledgeFSSpaceTagBinding
 from models.model import Tag, TagBinding, UploadFile
 from models.workflow import Workflow
 from providers.a2a.control_adapters import DifyExternalIconURLs
@@ -246,7 +247,7 @@ class OwnedUploads:
             raise OSError("Simulated object-store acknowledgement loss.")
         return reserved_file_id
 
-    def remove(self, plan: FileWriteReservation) -> None:
+    def remove(self, _context: RequestContext, plan: FileWriteReservation) -> None:
         if self.fail_remove:
             raise OSError("Simulated cleanup outage.")
         self.blobs.pop(plan.file_id, None)
@@ -362,6 +363,7 @@ def control(domain: Domain) -> ControlPlane:
                 ExternalAgentTraceUsageSummary,
                 Tag,
                 TagBinding,
+                KnowledgeFSSpaceTagBinding,
             )
         ],
     )

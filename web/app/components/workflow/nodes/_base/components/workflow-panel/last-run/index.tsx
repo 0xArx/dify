@@ -3,6 +3,7 @@
 import type { FC } from 'react'
 import type { ResultPanelProps } from '@/app/components/workflow/run/result-panel'
 import type { NodeTracing } from '@/types/workflow'
+import { zGetAppsByAppIdExternalAgentInvocationsByInvocationIdTraceCapturePath } from '@dify/contracts/api/console/apps/zod.gen'
 import { useQuery } from '@tanstack/react-query'
 import { useAtomValue } from 'jotai'
 import * as React from 'react'
@@ -14,53 +15,36 @@ import {
 } from '@/app/components/workflow/nodes/agent-v2/execution'
 import ResultPanel from '@/app/components/workflow/run/result-panel'
 import { NodeRunningStatus } from '@/app/components/workflow/types'
-import { isNotFoundError } from '@/service/http-error'
 import { lastRunQueryOptions } from '@/service/workflow-queries'
 import NoData from './no-data'
 
-function getExternalInvocationId(processData: unknown): string | undefined {
-  if (typeof processData === 'string') {
-    try {
-      processData = JSON.parse(processData)
-    } catch {
-      return undefined
-    }
-  }
-  if (processData === null || typeof processData !== 'object' || Array.isArray(processData))
-    return undefined
-  if (!('external_invocation_id' in processData)) return undefined
-  const invocationId = processData.external_invocation_id
-  return typeof invocationId === 'string' &&
-    /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(invocationId)
-    ? invocationId
-    : undefined
-}
-
 type Props = Readonly<{
   nodeId: string
+  pendingExternalExecutionId?: string
   canSingleRun: boolean
   isRunAfterSingleRun: boolean
   updateNodeRunningStatus: (status: NodeRunningStatus) => void
   nodeInfo?: NodeTracing
   runningStatus?: NodeRunningStatus
   onSingleRunClicked: () => void
+  singleRunDisabledReason?: string
   singleRunResult?: NodeTracing
   isPaused?: boolean
-  onExternalRunCompleted?: (result: NodeTracing) => Promise<void>
 }> &
   Partial<ResultPanelProps>
 
 const LastRun: FC<Props> = ({
   nodeId,
+  pendingExternalExecutionId,
   canSingleRun,
   isRunAfterSingleRun,
   updateNodeRunningStatus,
   nodeInfo: _nodeInfo,
   runningStatus: oneStepRunRunningStatus,
   onSingleRunClicked,
+  singleRunDisabledReason,
   singleRunResult,
   isPaused,
-  onExternalRunCompleted,
   ...otherResultPanelProps
 }) => {
   const finishedStatuses: readonly NodeRunningStatus[] = [
@@ -89,17 +73,14 @@ const LastRun: FC<Props> = ({
     (pageHasHide && hidePageOneStepRunFinished) ||
     oneStepRunRunningStatus === NodeRunningStatus.Paused ||
     Boolean(singleRunResult && getExternalAgentInvocationId(singleRunResult))
-  const expectedExecutionId =
-    isRunAfterSingleRun && singleRunResult && getExternalAgentInvocationId(singleRunResult)
-      ? singleRunResult.id
-      : undefined
-  const {
-    data: lastRunResult,
-    isFetching,
-    error,
-  } = useQuery({
-    ...lastRunQueryOptions(resource, nodeId, expectedExecutionId),
+  const expectedExecutionId = pendingExternalExecutionId
+  const { data: lastRunResult, isFetching } = useQuery({
+    ...lastRunQueryOptions(resource, nodeId),
     enabled: canRunLastRun,
+    select: (execution) =>
+      execution && expectedExecutionId && execution.id !== expectedExecutionId
+        ? undefined
+        : execution,
   })
   const hasAuthoritativeLastRun = canRunLastRun && !!lastRunResult
   const hasExternalLastRun = lastRunResult && Boolean(getExternalAgentInvocationId(lastRunResult))
@@ -109,7 +90,7 @@ const LastRun: FC<Props> = ({
       ? !hasAuthoritativeLastRun && activeStatuses.includes(oneStepRunRunningStatus!)
       : isFetching && !hasExternalLastRun)
 
-  const noLastRun = isNotFoundError(error)
+  const noLastRun = lastRunResult === null && !expectedExecutionId
   const runResult =
     (canRunLastRun ? lastRunResult : singleRunResult) ||
     lastRunResult ||
@@ -117,9 +98,16 @@ const LastRun: FC<Props> = ({
     {}
   const lastRunNode = runResult as Partial<NodeTracing>
   const externalInvocationId = getExternalAgentInvocationId(lastRunNode)
-  const invocationId = getExternalInvocationId(lastRunNode.process_data)
+  const executionTokens = lastRunNode.execution_metadata?.total_tokens
   const externalAgentCaptureSource =
-    resource.kind === 'app' && invocationId ? { appId: resource.appId, invocationId } : undefined
+    resource.kind === 'app' &&
+    externalInvocationId &&
+    zGetAppsByAppIdExternalAgentInvocationsByInvocationIdTraceCapturePath.safeParse({
+      app_id: resource.appId,
+      invocation_id: externalInvocationId,
+    }).success
+      ? { appId: resource.appId, invocationId: externalInvocationId }
+      : undefined
   const externalTrace =
     resource.kind === 'app' && isBoundAgentV2Execution(lastRunNode) && lastRunNode.id
       ? { appId: resource.appId, kind: 'node' as const, nodeExecutionId: lastRunNode.id }
@@ -130,35 +118,6 @@ const LastRun: FC<Props> = ({
     resolvedStatus = NodeRunningStatus.Stopped
   else if (oneStepRunRunningStatus === NodeRunningStatus.Listening)
     resolvedStatus = NodeRunningStatus.Listening
-
-  useEffect(() => {
-    if (
-      !lastRunResult ||
-      !expectedExecutionId ||
-      !getExternalAgentInvocationId(lastRunResult) ||
-      (expectedExecutionId && lastRunResult.id !== expectedExecutionId)
-    )
-      return
-    const status = lastRunResult.status
-    if (
-      status &&
-      Object.values(NodeRunningStatus).includes(status as NodeRunningStatus) &&
-      status !== oneStepRunRunningStatus
-    ) {
-      updateNodeRunningStatus(status as NodeRunningStatus)
-      if (!['paused', 'running'].includes(status)) {
-        void onExternalRunCompleted?.(lastRunResult as NodeTracing).catch(() => {
-          // The request layer reports variable-refresh failures.
-        })
-      }
-    }
-  }, [
-    lastRunResult,
-    expectedExecutionId,
-    oneStepRunRunningStatus,
-    onExternalRunCompleted,
-    updateNodeRunningStatus,
-  ])
 
   const resetHidePageStatus = useCallback(() => {
     setPageHasHide(false)
@@ -218,7 +177,13 @@ const LastRun: FC<Props> = ({
 
   if (isRunning) return <ResultPanel status="running" showSteps={false} />
   if (!isPaused && (noLastRun || !runResult)) {
-    return <NoData canSingleRun={canSingleRun} onSingleRun={onSingleRunClicked} />
+    return (
+      <NoData
+        canSingleRun={canSingleRun}
+        onSingleRun={onSingleRunClicked}
+        disabledReason={singleRunDisabledReason}
+      />
+    )
   }
 
   return (
@@ -228,8 +193,9 @@ const LastRun: FC<Props> = ({
         {...otherResultPanelProps}
         status={resolvedStatus}
         total_tokens={
-          (runResult as any)?.execution_metadata?.total_tokens ??
-          otherResultPanelProps?.total_tokens
+          externalInvocationId
+            ? (executionTokens ?? otherResultPanelProps.total_tokens)
+            : executionTokens || otherResultPanelProps.total_tokens
         }
         created_by={
           (runResult as any)?.created_by_account?.created_by || otherResultPanelProps?.created_by

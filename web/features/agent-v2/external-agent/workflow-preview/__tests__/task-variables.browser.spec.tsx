@@ -4,13 +4,17 @@ import { page, userEvent } from 'vite-plus/test/browser'
 import { createNode } from '@/app/components/workflow/__tests__/fixtures'
 import { InputVarType, VarType } from '@/app/components/workflow/types'
 import { consoleClient } from '@/service/console'
-import { guardUnexpectedFetch } from '@/test/unexpected-fetch'
+import { hold } from '@/test/fake-api'
 import {
   createExternalAgentWorkflowGraph,
   createSerializedWorkflowDraftStorage,
   renderExternalAgentWorkflow,
 } from './preview-browser-fixture'
-import { workflowExternalAgents } from './workflow-api-fixtures'
+import {
+  setupWorkflowPreviewApi,
+  workflowExternalAgents,
+  workflowPreviewAppId,
+} from './workflow-api-fixtures'
 import 'reactflow/dist/style.css'
 
 // boundary: use the fixture's real I18nextProvider resources instead of the global translator double.
@@ -25,25 +29,7 @@ const draftApi = vi.hoisted(() => ({
     >(),
 }))
 
-// boundary: replace backend storage while retaining real variable lookup, editing, and draft serialization.
-vi.mock('@/service/console', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/service/console')>()
-  const { withConsoleClientResponses, withConsoleResponses } =
-    await import('@/test/console/service-responses')
-  const { createWorkflowExternalResponses } = await import('./workflow-api-fixtures')
-  return {
-    ...actual,
-    consoleQuery: withConsoleResponses(actual.consoleQuery, {
-      ...createWorkflowExternalResponses(),
-      'apps.byAppId.workflows.draft.externalAgentBindings.byNodeId.rebind.post': draftApi.rebind,
-    }),
-    consoleClient: withConsoleClientResponses(actual.consoleClient, {
-      'apps.byAppId.workflows.draft.post': draftApi.save,
-      'apps.byAppId.workflows.draft.get': draftApi.read,
-      'apps.byAppId.workflows.draft.externalAgentBindings.byNodeId.rebind.post': draftApi.rebind,
-    }),
-  }
-})
+const fake = setupWorkflowPreviewApi(draftApi)
 
 function createTaskVariableGraph(documentAgent = false) {
   const agent = workflowExternalAgents[1]!
@@ -122,10 +108,9 @@ async function setup({
 }
 
 const readDraft = () =>
-  consoleClient.apps.byAppId.workflows.draft.get({ params: { app_id: 'external-preview-app' } })
+  consoleClient.apps.byAppId.workflows.draft.get({ params: { app_id: workflowPreviewAppId } })
 
-beforeEach(({ onTestFinished }) => {
-  onTestFinished(guardUnexpectedFetch())
+beforeEach(() => {
   const storage = createSerializedWorkflowDraftStorage()
   draftApi.save.mockImplementation(storage.save)
   draftApi.read.mockImplementation(storage.read)
@@ -155,10 +140,30 @@ it('uses real Card and deployment modes for files while guarding unsupported obj
   await menu.getByText('metadata', { exact: true }).click()
   await expect.element(task.getByText('metadata', { exact: true })).not.toBeInTheDocument()
   await menu.getByText('metadata', { exact: true }).hover()
+  await expect.element(page.getByText('count', { exact: true })).not.toBeInTheDocument()
   await page.getByText('note', { exact: true }).click()
   await expect.element(task.getByText('note', { exact: true })).toBeVisible()
   await expect.element(task).not.toHaveAttribute('aria-invalid')
-  await expect.element(panel.getByRole('status')).not.toBeInTheDocument()
+  await expect.element(panel.getByRole('status')).toBeEmptyDOMElement()
+})
+
+it('keeps task variables selectable until the selected Agent formats are known', async () => {
+  const detail = hold(fake.console.externalAgents.byAgentId.get)
+  const { panel } = await setup()
+  await detail.arrived
+  const task = panel.getByRole('textbox', { name: 'Agent task', exact: true })
+  await task.fill('Review ')
+  await userEvent.keyboard('/')
+  const menu = page.getByRole('listbox', { name: 'Typeahead menu', exact: true })
+  await menu.getByText('risk_score', { exact: true }).click()
+  await expect.element(task.getByText('risk_score', { exact: true })).toBeVisible()
+  await expect.element(task).not.toHaveAttribute('aria-invalid')
+
+  detail.release()
+  await expect
+    .element(task)
+    .toHaveAccessibleDescription('risk_score has an unsupported type (number).')
+  await expect.element(task.getByText('risk_score', { exact: true })).toBeVisible()
 })
 
 it('keeps an unsupported reference and its warning through real rebind, saving and reopening until the author removes it', async () => {
@@ -179,8 +184,12 @@ it('keeps an unsupported reference and its warning through real rebind, saving a
   await panel.getByRole('button', { name: 'Change', exact: true }).click()
   await page.getByRole('button', { name: /^Document Review Agent/ }).click()
   await expect.element(canvas.getByText('Document Review Agent', { exact: true })).toBeVisible()
-  await expect.element(task.getByText('risk_score', { exact: true })).toBeVisible()
-  await expect.element(task).toHaveAccessibleDescription(warning)
+  const reboundPanel = page.getByRole('region', {
+    name: 'Document Review Agent Node configuration panel',
+  })
+  const reboundTask = reboundPanel.getByRole('textbox', { name: 'Agent task', exact: true })
+  await expect.element(reboundTask.getByText('risk_score', { exact: true })).toBeVisible()
+  await expect.element(reboundTask).toHaveAccessibleDescription(warning)
   await page.getByRole('button', { name: 'Save workflow draft', exact: true }).click()
   await expect
     .poll(async () => {
@@ -193,16 +202,19 @@ it('keeps an unsupported reference and its warning through real rebind, saving a
       agent_binding: expect.objectContaining({ agent_id: workflowExternalAgents[1]!.id }),
     })
   const saved = await readDraft()
-  await panel.getByRole('button', { name: 'Close', exact: true }).click()
-  await expect.element(panel).not.toBeInTheDocument()
+  await reboundPanel.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect.element(reboundPanel).not.toBeInTheDocument()
   await canvas.getByText('Document Review Agent', { exact: true }).click()
-  await expect.element(task).toHaveAccessibleDescription(warning)
+  await expect.element(reboundTask).toHaveAccessibleDescription(warning)
   await unmount()
-  const { panel: restored } = await setup({ graph: saved.graph as WorkflowDataUpdater })
+  const { panel: restored } = await setup({
+    graph: saved.graph as WorkflowDataUpdater,
+    name: 'Document Review Agent',
+  })
   const restoredTask = restored.getByRole('textbox', { name: 'Agent task', exact: true })
   await expect.element(restoredTask.getByText('risk_score', { exact: true })).toBeVisible()
   await expect.element(restoredTask).toHaveAccessibleDescription(warning)
   await restoredTask.fill('Review the document.')
   await expect.element(restoredTask).not.toHaveAttribute('aria-invalid')
-  await expect.element(restored.getByRole('status')).not.toBeInTheDocument()
+  await expect.element(restored.getByRole('status')).toBeEmptyDOMElement()
 })

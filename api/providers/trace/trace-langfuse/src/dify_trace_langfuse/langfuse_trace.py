@@ -16,7 +16,6 @@ from langfuse.api import (
     TraceBody,
 )
 from langfuse.api.commons.types.usage import Usage
-from sqlalchemy.orm import sessionmaker
 
 from core.ops.base_trace_instance import BaseTraceInstance
 from core.ops.entities.trace_entity import (
@@ -30,8 +29,8 @@ from core.ops.entities.trace_entity import (
     TraceTaskName,
     WorkflowTraceInfo,
 )
+from core.ops.unified_trace.trace_builder import RepositoryWorkflowExecutionLoader
 from core.ops.utils import filter_none_values
-from core.repositories import DifyCoreRepositoryFactory
 from dify_trace_langfuse.config import LangfuseConfig
 from dify_trace_langfuse.entities.langfuse_trace_entity import (
     GenerationUsage,
@@ -43,7 +42,7 @@ from dify_trace_langfuse.entities.langfuse_trace_entity import (
 )
 from extensions.ext_database import db
 from graphon.enums import BuiltinNodeTypes
-from models import EndUser, WorkflowNodeExecutionTriggeredFrom
+from models import EndUser
 from models.enums import MessageStatus
 
 logger = logging.getLogger(__name__)
@@ -168,27 +167,7 @@ class LangFuseDataTrace(BaseTraceInstance):
             )
             self.add_trace(langfuse_trace_data=trace_data)
 
-        # through workflow_run_id get all_nodes_execution using repository
-        session_factory = sessionmaker(bind=db.engine)
-        # Find the app's creator account
-        app_id = trace_info.metadata.get("app_id")
-        if not app_id:
-            raise ValueError("No app_id found in trace_info metadata")
-
-        service_account = self.get_service_account_with_tenant(app_id)
-
-        workflow_node_execution_repository = DifyCoreRepositoryFactory.create_workflow_node_execution_repository(
-            session_factory=session_factory,
-            tenant_id=trace_info.tenant_id,
-            user=service_account,
-            app_id=app_id,
-            triggered_from=WorkflowNodeExecutionTriggeredFrom.WORKFLOW_RUN,
-        )
-
-        # Get all executions for this workflow run
-        workflow_node_executions = workflow_node_execution_repository.get_by_workflow_execution(
-            workflow_execution_id=trace_info.workflow_run_id
-        )
+        workflow_node_executions = RepositoryWorkflowExecutionLoader(self.get_service_account_with_tenant)(trace_info)
 
         for node_execution in workflow_node_executions:
             node_execution_id = node_execution.id

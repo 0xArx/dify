@@ -26,7 +26,6 @@ from opentelemetry.semconv.attributes import exception_attributes
 from opentelemetry.trace import Span, Status, StatusCode, get_current_span, set_span_in_context, use_span
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from opentelemetry.util.types import AttributeValue
-from sqlalchemy.orm import sessionmaker
 
 from core.ops.base_trace_instance import BaseTraceInstance
 from core.ops.entities.trace_entity import (
@@ -41,14 +40,14 @@ from core.ops.entities.trace_entity import (
     WorkflowTraceInfo,
 )
 from core.ops.exceptions import PendingTraceParentContextError
+from core.ops.unified_trace.trace_builder import RepositoryWorkflowExecutionLoader
 from core.ops.utils import JSON_DICT_ADAPTER
-from core.repositories import DifyCoreRepositoryFactory
 from dify_trace_arize_phoenix.config import ArizeConfig, PhoenixConfig
 from extensions.ext_database import db
 from extensions.ext_redis import redis_client
 from graphon.enums import WorkflowNodeExecutionStatus
 from models.model import App, EndUser, MessageFile
-from models.workflow import WorkflowNodeExecutionTriggeredFrom, WorkflowRun
+from models.workflow import WorkflowRun
 
 logger = logging.getLogger(__name__)
 
@@ -839,28 +838,7 @@ class ArizePhoenixDataTrace(BaseTraceInstance):
             context=workflow_span_context,
         )
 
-        # Through workflow_run_id, get all_nodes_execution using repository
-        session_factory = sessionmaker(bind=db.engine)
-
-        # Find the app's creator account
-        app_id = trace_info.metadata.get("app_id")
-        if not app_id:
-            raise ValueError("No app_id found in trace_info metadata")
-
-        service_account = self.get_service_account_with_tenant(app_id)
-
-        workflow_node_execution_repository = DifyCoreRepositoryFactory.create_workflow_node_execution_repository(
-            session_factory=session_factory,
-            tenant_id=trace_info.tenant_id,
-            user=service_account,
-            app_id=app_id,
-            triggered_from=WorkflowNodeExecutionTriggeredFrom.WORKFLOW_RUN,
-        )
-
-        # Get all executions for this workflow run
-        workflow_node_executions = workflow_node_execution_repository.get_by_workflow_execution(
-            workflow_execution_id=trace_info.workflow_run_id
-        )
+        workflow_node_executions = RepositoryWorkflowExecutionLoader(self.get_service_account_with_tenant)(trace_info)
         node_title_by_id = _build_node_title_by_id(trace_info)
         execution_id_by_node_id = _build_execution_id_by_node_id(workflow_node_executions)
         graph_parent_index = _build_graph_parent_index(workflow_node_executions)

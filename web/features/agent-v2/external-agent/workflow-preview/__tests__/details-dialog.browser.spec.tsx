@@ -3,7 +3,6 @@ import type { ExternalAgentWorkflowPreviewNodeData } from '../types'
 import type { AgentV2NodeType } from '@/app/components/workflow/nodes/agent-v2/types'
 import type { WorkflowDataUpdater } from '@/app/components/workflow/types'
 import { zWorkflowAgentComposerResponse } from '@dify/contracts/api/console/apps/zod.gen'
-import { ORPCError } from '@orpc/client'
 import { page } from 'vite-plus/test/browser'
 import { createEdge, createNode } from '@/app/components/workflow/__tests__/fixtures'
 import {
@@ -13,22 +12,17 @@ import {
 import { BlockEnum } from '@/app/components/workflow/types'
 import { consoleClient } from '@/service/console'
 import { createDeferred } from '@/test/deferred'
-import { guardUnexpectedFetch } from '@/test/unexpected-fetch'
+import { apiError } from '@/test/fake-api'
 import {
   createExternalAgentWorkflowGraph,
   createSerializedWorkflowDraftStorage,
   renderExternalAgentWorkflow,
 } from './preview-browser-fixture'
+import { setupWorkflowPreviewApi, workflowPreviewAppId } from './workflow-api-fixtures'
 import 'reactflow/dist/style.css'
 
 // boundary: use the fixture's real I18nextProvider resources instead of the global translator double.
 vi.mock('react-i18next', async (importOriginal) => importOriginal())
-vi.mock('@/next/navigation', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/next/navigation')>()),
-  useParams: () => ({ appId: 'external-preview-app' }),
-  usePathname: () => '/app/external-preview-app/workflow',
-}))
-
 const draftApi = vi.hoisted(() => ({
   save: vi.fn<typeof import('@/service/console').consoleClient.apps.byAppId.workflows.draft.post>(),
   read: vi.fn<typeof import('@/service/console').consoleClient.apps.byAppId.workflows.draft.get>(),
@@ -42,33 +36,7 @@ const draftApi = vi.hoisted(() => ({
     >(),
 }))
 
-// boundary: replace backend draft storage while keeping canvas edits and serialization real.
-vi.mock('@/service/console', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/service/console')>()
-  const { withConsoleClientResponses, withConsoleResponses } =
-    await import('@/test/console/service-responses')
-  const { createWorkflowExternalResponses } = await import('./workflow-api-fixtures')
-  return {
-    ...actual,
-    consoleQuery: withConsoleResponses(actual.consoleQuery, {
-      ...createWorkflowExternalResponses(),
-      'apps.byAppId.workflows.draft.externalAgentBindings.byNodeId.rebind.post': draftApi.rebind,
-      'apps.byAppId.workflows.draft.nodes.byNodeId.agentComposer.put': draftApi.createInline,
-      'agent.byAgentId.buildDraft.get': () => {
-        throw new ORPCError('NOT_FOUND')
-      },
-      'workspaces.current.agents.byAgentId.skills.get': () => ({
-        agent_id: 'inline-agent',
-        data: [],
-      }),
-    }),
-    consoleClient: withConsoleClientResponses(actual.consoleClient, {
-      'apps.byAppId.workflows.draft.post': draftApi.save,
-      'apps.byAppId.workflows.draft.get': draftApi.read,
-      'apps.byAppId.workflows.draft.externalAgentBindings.byNodeId.rebind.post': draftApi.rebind,
-    }),
-  }
-})
+setupWorkflowPreviewApi(draftApi)
 
 async function setup(options: Parameters<typeof renderExternalAgentWorkflow>[0] = {}) {
   const rendered = await renderExternalAgentWorkflow(options)
@@ -81,7 +49,7 @@ async function setup(options: Parameters<typeof renderExternalAgentWorkflow>[0] 
 }
 
 const readDraft = () =>
-  consoleClient.apps.byAppId.workflows.draft.get({ params: { app_id: 'external-preview-app' } })
+  consoleClient.apps.byAppId.workflows.draft.get({ params: { app_id: workflowPreviewAppId } })
 
 async function saveDraft(
   expected: Partial<ExternalAgentWorkflowPreviewNodeData> | Partial<AgentV2NodeType>,
@@ -97,8 +65,7 @@ async function saveDraft(
   return readDraft()
 }
 
-beforeEach(({ onTestFinished }) => {
-  onTestFinished(guardUnexpectedFetch())
+beforeEach(() => {
   const storage = createSerializedWorkflowDraftStorage()
   draftApi.save.mockImplementation(storage.save)
   draftApi.read.mockImplementation(storage.read)
@@ -165,13 +132,16 @@ it('opens read-only Contract Review details and returns focus without changing t
 it('keeps Change as an agent picker and opens the selected Document Review identity and skills', async () => {
   const { panel } = await setup()
   await panel.getByRole('button', { name: 'Change', exact: true }).click()
+  draftApi.read.mockClear()
   await page.getByRole('button', { name: /^Document Review Agent/ }).click()
   const changed = page.getByRole('region', {
-    name: 'Contract Review Agent Node configuration panel',
+    name: 'Document Review Agent Node configuration panel',
     exact: true,
   })
   await expect.element(changed).toBeVisible()
+  expect(draftApi.read).not.toHaveBeenCalled()
   const before = await saveDraft({
+    title: 'Document Review Agent',
     agent_binding: expect.objectContaining({ agent_id: '44444444-4444-4444-8444-444444444444' }),
   })
   const savesBefore = draftApi.save.mock.calls.length
@@ -210,15 +180,29 @@ it('keeps Change as an agent picker and opens the selected Document Review ident
   expect(draftApi.save).toHaveBeenCalledTimes(savesBefore)
 })
 
-it('uses the shared picker to replace an external agent with a Dify agent', async () => {
-  const { panel } = await setup({
-    graph: createExternalAgentWorkflowGraph({
-      nodeData: {
-        agent_task: 'Keep this task',
-        agent_declared_outputs: [{ name: 'external_summary', type: 'string', required: false }],
-      },
-    }),
+it('replaces an external agent with a Dify agent and removes its failure branch', async () => {
+  const graph = createExternalAgentWorkflowGraph({
+    withErrorBranches: true,
+    nodeData: {
+      agent_task: 'Keep this task',
+      agent_declared_outputs: [{ name: 'external_summary', type: 'string', required: false }],
+    },
   })
+  graph.nodes = graph.nodes.map((node) =>
+    node.id === 'failure-handler'
+      ? {
+          ...node,
+          data: {
+            ...node.data,
+            variables: [
+              { variable: 'message', value_selector: ['external-agent', 'error_message'] },
+            ],
+          },
+        }
+      : node,
+  )
+  const { panel, canvas } = await setup({ graph })
+  await expect.element(canvas.getByRole('button', { name: 'Failure connection' })).toBeVisible()
   await panel.getByRole('button', { name: 'Change', exact: true }).click()
   const picker = page.getByRole('dialog', { name: 'Select an agent', exact: true })
   await expect.element(picker.getByRole('tab', { name: 'Dify', exact: true })).toBeVisible()
@@ -235,15 +219,22 @@ it('uses the shared picker to replace an external agent with a Dify agent', asyn
     .toBeVisible()
   await saveDraft({
     agent_node_kind: 'dify_agent',
-    agent_binding: { binding_type: 'roster_agent', agent_id: 'dify-agent-1' },
+    agent_binding: {
+      binding_type: 'roster_agent',
+      agent_id: '88888888-8888-4888-8888-888888888888',
+    },
     agent_task: 'Keep this task',
     agent_declared_outputs: [],
   })
-  const difyNode = ((await readDraft()).graph as WorkflowDataUpdater).nodes.find(
-    (node) => node.id === 'external-agent',
-  )!
+  const savedGraph = (await readDraft()).graph as WorkflowDataUpdater
+  const difyNode = savedGraph.nodes.find((node) => node.id === 'external-agent')!
   expect(difyNode.data).not.toHaveProperty('external_wait')
   expect(difyNode.data).not.toHaveProperty('error_strategy')
+  expect(savedGraph.edges.map((edge) => edge.id)).toContain('normal-connection')
+  expect(savedGraph.edges.map((edge) => edge.id)).not.toContain('failure-connection')
+  expect(savedGraph.nodes.find((node) => node.id === 'failure-handler')?.data).toMatchObject({
+    variables: [{ variable: 'message', value_selector: [] }],
+  })
   expect(draftApi.rebind).not.toHaveBeenCalled()
   await expect.element(picker).not.toBeInTheDocument()
 })
@@ -258,7 +249,10 @@ it('uses the same Change picker on a Dify node to select an external agent', asy
     selected: true,
     agent_node_kind: 'dify_agent',
     version: '2',
-    agent_binding: { binding_type: 'roster_agent', agent_id: 'dify-agent-1' },
+    agent_binding: {
+      binding_type: 'roster_agent',
+      agent_id: '88888888-8888-4888-8888-888888888888',
+    },
     agent_task: 'Keep this task',
     agent_declared_outputs: [{ name: 'internal_summary', type: 'string', required: false }],
     agent_output_routes: {
@@ -326,7 +320,7 @@ it('uses the same Change picker on a Dify node to select an external agent', asy
 it('keeps the inline editor open after Start from Scratch replaces an external agent', async () => {
   const binding = {
     binding_type: 'inline_agent',
-    agent_id: 'inline-agent',
+    agent_id: '77777777-7777-4777-8777-777777777777',
     current_snapshot_id: 'snapshot-1',
   } as const
   const composer = zWorkflowAgentComposerResponse.parse({
@@ -353,7 +347,7 @@ it('keeps the inline editor open after Start from Scratch replaces an external a
     )
     // The draft validator rejects an incomplete inline binding over the existing external row.
     if (node && isAgentV2NodeData(node.data) && needsInlineAgentBindingCreation(node.data))
-      throw new ORPCError('BAD_REQUEST')
+      throw apiError({ status: 400, message: 'Incomplete binding' })
     return save(input)
   })
   const { panel } = await setup()
@@ -365,7 +359,7 @@ it('keeps the inline editor open after Start from Scratch replaces an external a
   await expect.poll(() => draftApi.createInline.mock.calls.length).toBe(1)
   expect(draftApi.createInline).toHaveBeenCalledWith(
     expect.objectContaining({
-      params: { app_id: 'external-preview-app', node_id: 'external-agent' },
+      params: { app_id: workflowPreviewAppId, node_id: 'external-agent' },
       body: expect.objectContaining({ save_strategy: 'node_job_only' }),
     }),
   )
@@ -391,7 +385,9 @@ it('keeps the inline editor open after Start from Scratch replaces an external a
 })
 
 it('keeps the external agent and its settings when inline creation fails', async () => {
-  draftApi.createInline.mockRejectedValue(new Error('Unable to create agent'))
+  draftApi.createInline.mockImplementation(() => {
+    throw apiError({ status: 503, message: 'Unable to create agent' })
+  })
   const originalOutputs = [{ name: 'external_summary', type: 'string' as const, required: false }]
   const { panel } = await setup({
     graph: createExternalAgentWorkflowGraph({

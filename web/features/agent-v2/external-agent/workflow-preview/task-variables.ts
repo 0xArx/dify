@@ -6,25 +6,20 @@ import {
 } from '@/app/components/workflow/nodes/_base/components/variable/utils'
 import { Type } from '@/app/components/workflow/nodes/llm/types'
 import { VarType } from '@/app/components/workflow/types'
+import { normalizeMime } from '../mime-type'
 
 export function isExternalAgentTaskVariableSupported(
   inputModes: readonly string[],
   variable: Pick<Var, 'type'>,
   fileModes: readonly string[],
 ) {
-  const normalize = (mode: string) => {
-    const mime = mode.toLowerCase().split(';')[0]?.trim() ?? ''
-    if (mime === 'application/x-pdf') return 'application/pdf'
-    if (mime === 'image/jpg') return 'image/jpeg'
-    if (mime === 'text/x-markdown') return 'text/markdown'
-    return mime
-  }
-  const supports = (value: string) =>
-    inputModes.some((mode) => {
-      const normalized = normalize(mode)
-      const mime = normalize(value)
+  const supports = (value: string) => {
+    const mime = normalizeMime(value)
+    return inputModes.some((mode) => {
+      const normalized = normalizeMime(mode)
       return normalized === mime || normalized === `${mime.split('/')[0]}/*` || normalized === '*/*'
     })
+  }
   if (variable.type === VarType.string) return supports('text/plain')
   if (variable.type === VarType.file || variable.type === VarType.arrayFile)
     return fileModes.some(supports)
@@ -65,6 +60,44 @@ function getSchemaFieldType(field: Field): VarType {
     default:
       return VarType.string
   }
+}
+
+export function filterExternalAgentTaskVariables(
+  availableVars: NodeOutPutVar[],
+  supports: (variable: Pick<Var, 'type'>) => boolean,
+): NodeOutPutVar[] {
+  function filterProperties(fields: Record<string, Field>): Record<string, Field> {
+    return Object.fromEntries(
+      Object.entries(fields).flatMap(([name, field]) => {
+        if (supports({ type: getSchemaFieldType(field) })) return [[name, field]]
+        if (!field.properties) return []
+        const properties = filterProperties(field.properties)
+        return Object.keys(properties).length ? [[name, { ...field, properties }]] : []
+      }),
+    )
+  }
+
+  function filterVariables(variables: Var[]): Var[] {
+    return variables.flatMap((variable) => {
+      if (!variable.children) return supports(variable) ? [variable] : []
+      if (Array.isArray(variable.children)) {
+        const children = filterVariables(variable.children)
+        return children.length || supports(variable) ? [{ ...variable, children }] : []
+      }
+      const properties = filterProperties(variable.children.schema.properties)
+      if (!Object.keys(properties).length) return []
+      const children = {
+        ...variable.children,
+        schema: { ...variable.children.schema, properties },
+      }
+      return [{ ...variable, children }]
+    })
+  }
+
+  return availableVars.flatMap((group) => {
+    const vars = filterVariables(group.vars)
+    return vars.length ? [{ ...group, vars }] : []
+  })
 }
 
 function findVariable(variables: Var[], path: string[]): Var | undefined {

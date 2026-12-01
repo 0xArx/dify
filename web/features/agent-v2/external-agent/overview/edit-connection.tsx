@@ -25,7 +25,7 @@ import {
 } from '@langgenius/dify-ui/dialog'
 import { Form } from '@langgenius/dify-ui/form'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { useEffect, useId, useImperativeHandle, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useImperativeHandle, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { v4 as uuid4 } from 'uuid'
 import { LoadingPlaceholder } from '@/app/components/base/loading-placeholder'
@@ -42,6 +42,7 @@ import {
   useExternalConnectionVerification,
 } from '../../roster/components/external-connection-verification'
 import { toExternalAgentOverview } from '../model'
+import { ExternalAgentRequestState } from '../request-state'
 import { EditConnectionConflict } from './edit-connection-conflict'
 import { EditConnectionReview } from './edit-connection-review'
 import {
@@ -74,9 +75,10 @@ function EditConnectionDialog({ overview }: { overview: ExternalAgentOverview })
   const endpointRef = useRef<HTMLInputElement>(null)
   const sessionRef = useRef<{ pending: boolean }>(null)
   const [recovery, setRecovery] = useState<EditRecovery>()
+  const [session, setSession] = useState(0)
   const save = useMutation(
     consoleQuery.externalAgents.byAgentId.connection.put.mutationOptions({
-      context: { silent: true },
+      meta: { errorToast: false },
       retry: false,
     }),
   )
@@ -102,6 +104,13 @@ function EditConnectionDialog({ overview }: { overview: ExternalAgentOverview })
     )
   }
 
+  function discardRecovery() {
+    if (save.isPending) return
+    setRecovery(undefined)
+    save.reset()
+    setSession((current) => current + 1)
+  }
+
   return (
     <Dialog
       disablePointerDismissal
@@ -118,25 +127,19 @@ function EditConnectionDialog({ overview }: { overview: ExternalAgentOverview })
         if (!open) save.reset()
       }}
     >
-      <DialogTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="small"
-            className="h-auto px-0 py-0 system-xs-medium text-text-tertiary hover:bg-transparent hover:text-text-secondary"
-          />
-        }
-      >
+      <DialogTrigger className="cursor-pointer rounded-sm system-xs-medium text-text-tertiary hover:text-text-secondary focus-visible:ring-2 focus-visible:ring-state-accent-solid focus-visible:outline-hidden">
         {t(($) => $['external.overview.editConnection'])}
       </DialogTrigger>
       <DialogContent className="w-150" initialFocus={endpointRef}>
         <EditConnectionSession
+          key={session}
           overview={overview}
           endpointRef={endpointRef}
           sessionRef={sessionRef}
           saving={save.isPending}
           recovery={recovery}
           onSave={submit}
+          onDiscard={discardRecovery}
         />
       </DialogContent>
     </Dialog>
@@ -150,6 +153,7 @@ function EditConnectionSession({
   saving,
   recovery,
   onSave,
+  onDiscard,
 }: {
   overview: ExternalAgentOverview
   endpointRef: RefObject<HTMLInputElement | null>
@@ -157,6 +161,7 @@ function EditConnectionSession({
   saving: boolean
   recovery: EditRecovery | undefined
   onSave: (attempt: EditRecovery, onRejected: (failure: unknown) => void) => void
+  onDiscard: () => void
 }) {
   const { t } = useTranslation(['agentRoster', 'common'])
   const { formatTimeFromNow } = useFormatTimeFromNow()
@@ -205,17 +210,12 @@ function EditConnectionSession({
   const canSubmit =
     saveUnknown ||
     Boolean(verification.evidence) ||
-    (executionEnabled && (hasChanges || allowVerificationWithoutEdits))
+    (executionEnabled && verification.canVerify && (hasChanges || allowVerificationWithoutEdits))
   const scopeRef = useRef(verification.scope)
   scopeRef.current = verification.scope
 
   const { refetch } = detail
-  const initialRecoveryRef = useRef(recovery)
-  useEffect(() => {
-    if (initialRecoveryRef.current)
-      return () => {
-        loadEpochRef.current += 1
-      }
+  const loadInitialSettings = useCallback(() => {
     const scope = scopeRef.current
     const epoch = ++loadEpochRef.current
     void refetch().then((result) => {
@@ -230,10 +230,15 @@ function EditConnectionSession({
       setBaseDetail(result.data)
       setSettings({ endpoint: loaded.endpoint, authentication: loaded.authentication, token: '' })
     })
+  }, [refetch])
+
+  const initialRecoveryRef = useRef(recovery)
+  useEffect(() => {
+    if (!initialRecoveryRef.current) loadInitialSettings()
     return () => {
       loadEpochRef.current += 1
     }
-  }, [refetch])
+  }, [loadInitialSettings])
 
   function savedAudit(connection: ExternalAgentOverview) {
     const name =
@@ -380,10 +385,12 @@ function EditConnectionSession({
       </DialogHeader>
       {!base || !settings ? (
         <DialogBody>
-          {(detail.isPending || detail.isFetching) && (
+          {detail.isFetching || !detail.isError ? (
             <LoadingPlaceholder
               className={overview.authentication === 'bearer' ? 'h-80' : 'h-54'}
             />
+          ) : (
+            <ExternalAgentRequestState error={detail.error} retry={loadInitialSettings} />
           )}
         </DialogBody>
       ) : conflictDraft ? (
@@ -475,6 +482,11 @@ function EditConnectionSession({
                 ? t(($) => $['operation.close'], { ns: 'common' })
                 : t(($) => $['operation.cancel'], { ns: 'common' })}
             </DialogClose>
+            {saveUnknown && (
+              <Button type="button" variant="secondary" disabled={pending} onClick={onDiscard}>
+                {t(($) => $['external.api.discardAndStartOver'])}
+              </Button>
+            )}
             <Button
               type="submit"
               onClick={(event) => {

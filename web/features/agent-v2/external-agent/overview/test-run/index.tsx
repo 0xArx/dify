@@ -31,7 +31,7 @@ import { toast } from '@/app/notifications'
 import { consoleQuery } from '@/service/console'
 import { TestAgentAttachments } from './attachments'
 import { getTestFileRules } from './file-limits'
-import { TestAgentResults } from './results'
+import { TestAgentCompletionAnnouncement, TestAgentResults } from './results'
 import { useTestAgentFiles } from './use-test-files'
 import { useTestAgentPageSession, useTestAgentRun } from './use-test-run'
 
@@ -67,9 +67,11 @@ function TestAgentSession({
   const examplesId = useId()
   const examplesLabelId = useId()
   // Each skill supplies its own quick-start request, shared with the Skills section.
-  const examples = skills.flatMap((skill) => {
+  const examples = skills.flatMap((skill, position) => {
     const request = skill.examples.find((example) => example.trim())
-    return request ? [{ id: skill.id, name: skill.name, request }] : []
+    return request
+      ? [{ id: `${skill.id}:${skill.name}:${position}`, name: skill.name, request }]
+      : []
   })
   const visibleExamples = showAllExamples ? examples : examples.slice(0, VISIBLE_EXAMPLE_COUNT)
   const remaining = examples.length - VISIBLE_EXAMPLE_COUNT
@@ -242,9 +244,9 @@ function TestAgentSession({
             failure={files.failure}
             disabled={!executionEnabled || unknownRequest}
             onPaste={(...values) => {
-              const accepted = files.pasteLink(...values)
-              if (accepted) resetRun()
-              return accepted
+              const error = files.pasteLink(...values)
+              if (!error) resetRun()
+              return error
             }}
             onUpload={(selected) => {
               const accepted = files.uploadFiles(selected)
@@ -307,6 +309,24 @@ function TestAgentSession({
           </TooltipTrigger>
           <TooltipContent side="bottom">{filesBlockReason}</TooltipContent>
         </Tooltip>
+        {unknownRequest && !isInProgress && (
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="min-w-0 flex-1 system-xs-regular text-text-tertiary">
+              {t(($) => $['external.api.inFlight'])}
+            </p>
+            <Button
+              type="button"
+              variant="secondary"
+              size="small"
+              onClick={() => {
+                resetRun()
+                taskRef.current?.focus()
+              }}
+            >
+              {t(($) => $['external.api.discardAndStartOver'])}
+            </Button>
+          </div>
+        )}
         {!executionEnabled && (
           <p className="system-xs-regular text-text-tertiary">
             {t(($) => $['external.overview.testRun.executionUnavailable'])}
@@ -317,6 +337,7 @@ function TestAgentSession({
             <p>{testRun.failure}</p>
           </div>
         )}
+        <TestAgentCompletionAnnouncement status={run?.status} />
         {run && (
           <div className="mt-5 shrink-0">
             <TestAgentResults run={run} tab={tab} onTabChange={setTab} />

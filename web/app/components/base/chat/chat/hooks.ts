@@ -26,6 +26,7 @@ import { isInstalledAppPath } from '@/app/components/explore/installed-app/route
 import { addFileInfos, sortAgentSorts } from '@/app/components/tools/utils'
 import { NodeRunningStatus, WorkflowRunningStatus } from '@/app/components/workflow/types'
 import { toast } from '@/app/notifications'
+import { reportRequestError } from '@/app/query-error-toast'
 import {
   captureAppAccessScope,
   hasAppAccessError,
@@ -34,6 +35,7 @@ import {
 import useTimestamp from '@/hooks/use-timestamp'
 import { useParams, usePathname } from '@/next/navigation'
 import { streamEvents } from '@/service/event-stream'
+import { useRequestErrorDescriber } from '@/service/use-request-error-message'
 import { workflowRunEventsRequest } from '@/service/workflow-events'
 import { TransferMethod } from '@/types/app'
 import { getThreadMessages } from '../utils'
@@ -244,6 +246,7 @@ export const useChat = (
   options: UseChatOptions = {},
 ) => {
   const { t } = useTranslation(['appDebug', 'common'])
+  const describeRequestError = useRequestErrorDescriber()
   const { formatTime } = useTimestamp({ timezone: options.timezone })
   const conversationIdRef = useRef(initialConversationId ?? '')
   const initialConversationIdRef = useRef(initialConversationId ?? '')
@@ -600,9 +603,12 @@ export const useChat = (
       stopPendingRef.current = generation
       try {
         await stopChat(taskId)
-      } catch {
+      } catch (error) {
         toast.error(
-          `${t(($) => $['operation.stopResponding'], { ns: 'appDebug' })}: ${t(($) => $['api.actionFailed'], { ns: 'common' })}`,
+          `${t(($) => $['operation.stopResponding'], { ns: 'appDebug' })}: ${describeRequestError(
+            error,
+            t(($) => $['api.actionFailed'], { ns: 'common' }),
+          )}`,
         )
         return
       } finally {
@@ -614,8 +620,9 @@ export const useChat = (
       void (async () => {
         try {
           await stopChat(taskIdRef.current)
-        } catch {
-          // The request layer owns error feedback; stopping locally must still finish.
+        } catch (error) {
+          // Stopping locally must still finish; only the server stop failure is reported.
+          reportRequestError(error)
         }
       })()
     }
@@ -625,7 +632,7 @@ export const useChat = (
       await completeStoppedAgent?.()
     }
     return true
-  }, [stopChat, stopLocalResponse, options.isNewAgent, t])
+  }, [stopChat, stopLocalResponse, options.isNewAgent, t, describeRequestError])
 
   const handleRestart = useCallback(
     (cb?: () => void) => {
@@ -761,7 +768,8 @@ export const useChat = (
                     (suggestedQuestionsAbortControllerRef.current = newAbortController),
                 )
                 setSuggestedQuestions(data)
-              } catch {
+              } catch (error) {
+                reportRequestError(error)
                 setSuggestedQuestions([])
               }
             }
@@ -1342,8 +1350,9 @@ export const useChat = (
                       else newAbortController.abort()
                     },
                   )
-                } catch {
+                } catch (error) {
                   // Keep the streamed answer and its settlement when history cannot be refreshed.
+                  if (isCurrentRequest()) reportRequestError(error)
                   return
                 }
                 if (!isCurrentRequest()) return
@@ -1438,8 +1447,11 @@ export const useChat = (
                   },
                 )
                 if (isCurrentRequest()) setSuggestedQuestions(data)
-              } catch {
-                if (isCurrentRequest()) setSuggestedQuestions([])
+              } catch (error) {
+                if (isCurrentRequest()) {
+                  reportRequestError(error)
+                  setSuggestedQuestions([])
+                }
               }
             }
           } finally {

@@ -3,7 +3,6 @@ from collections.abc import Mapping, Sequence
 from typing import Any, override
 
 from opentelemetry.trace import SpanKind
-from sqlalchemy.orm import sessionmaker
 
 from core.ops.base_trace_instance import BaseTraceInstance
 from core.ops.entities.trace_entity import (
@@ -16,7 +15,7 @@ from core.ops.entities.trace_entity import (
     ToolTraceInfo,
     WorkflowTraceInfo,
 )
-from core.repositories import DifyCoreRepositoryFactory
+from core.ops.unified_trace.trace_builder import RepositoryWorkflowExecutionLoader
 from dify_trace_aliyun.config import AliyunConfig
 from dify_trace_aliyun.configuration import console_url, ingestion_url, verify_configuration
 from dify_trace_aliyun.data_exporter.traceclient import (
@@ -76,10 +75,8 @@ from dify_trace_aliyun.utils import (
     parse_agent_log_entries,
     serialize_json_data,
 )
-from extensions.ext_database import db
 from graphon.entities import WorkflowNodeExecution
 from graphon.enums import BuiltinNodeTypes, WorkflowNodeExecutionMetadataKey
-from models import WorkflowNodeExecutionTriggeredFrom
 
 logger = logging.getLogger(__name__)
 
@@ -322,24 +319,8 @@ class AliyunDataTrace(BaseTraceInstance):
         self.trace_client.add_span(tool_span)
 
     def get_workflow_node_executions(self, trace_info: WorkflowTraceInfo) -> Sequence[WorkflowNodeExecution]:
-        app_id = trace_info.metadata.get("app_id")
-        if not app_id:
-            raise ValueError("No app_id found in trace_info metadata")
-
-        service_account = self.get_service_account_with_tenant(app_id)
-
-        session_factory = sessionmaker(bind=db.engine)
-        workflow_node_execution_repository = DifyCoreRepositoryFactory.create_workflow_node_execution_repository(
-            session_factory=session_factory,
-            tenant_id=trace_info.tenant_id,
-            user=service_account,
-            app_id=app_id,
-            triggered_from=WorkflowNodeExecutionTriggeredFrom.WORKFLOW_RUN,
-        )
-
-        return workflow_node_execution_repository.get_by_workflow_execution(
-            workflow_execution_id=trace_info.workflow_run_id
-        )
+        """Load visible executions in the traced app and tenant scope."""
+        return RepositoryWorkflowExecutionLoader(self.get_service_account_with_tenant)(trace_info)
 
     def build_workflow_node_span(
         self, node_execution: WorkflowNodeExecution, trace_info: WorkflowTraceInfo, trace_metadata: TraceMetadata

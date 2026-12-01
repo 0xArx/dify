@@ -2,7 +2,7 @@
 import type { FC, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import useTimestamp from '@/hooks/use-timestamp'
-import { formatNumber } from '@/utils/format'
+import { RunTokenCount } from './token-count'
 
 type Props = {
   readonly status: string
@@ -14,6 +14,7 @@ type Props = {
   readonly showSteps?: boolean
   readonly children?: ReactNode
   readonly preserveUnknownTokens?: boolean
+  readonly staticExternalWait?: boolean
 }
 
 /** One label/value pair; render it inside a `<dl>`. */
@@ -38,8 +39,9 @@ const MetaData: FC<Props> = ({
   showSteps = true,
   children,
   preserveUnknownTokens = false,
+  staticExternalWait = false,
 }) => {
-  const { t } = useTranslation(['appLog', 'runLog', 'workflow', 'agentRoster'])
+  const { t } = useTranslation(['appLog', 'runLog', 'workflow'])
   const { formatTime } = useTimestamp()
 
   return (
@@ -85,15 +87,12 @@ const MetaData: FC<Props> = ({
           {status !== 'running' && <span>{time ? `${time.toFixed(3)}s` : '-'}</span>}
         </MetaDataRow>
         <MetaDataRow label={t(($) => $['meta.tokens'], { ns: 'runLog' })}>
-          {['running', 'paused'].includes(status) && (
+          {staticExternalWait ? (
+            <span>-</span>
+          ) : status === 'running' || status === 'paused' ? (
             <div className="my-1 h-2 w-12 animate-pulse rounded-xs bg-text-quaternary" />
-          )}
-          {!['running', 'paused'].includes(status) && (
-            <span>
-              {preserveUnknownTokens && tokens == null
-                ? t(($) => $['external.overview.testRun.notProvided'], { ns: 'agentRoster' })
-                : `${formatNumber(tokens ?? 0)} Tokens`}
-            </span>
+          ) : (
+            <RunTokenCount tokens={tokens} preserveUnknownTokens={preserveUnknownTokens} />
           )}
         </MetaDataRow>
         {showSteps && (

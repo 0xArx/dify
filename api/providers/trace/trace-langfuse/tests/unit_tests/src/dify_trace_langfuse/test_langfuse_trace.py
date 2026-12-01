@@ -184,7 +184,7 @@ class TestLangfuseTraceCases:
         )
 
         monkeypatch.setattr(
-            "dify_trace_langfuse.langfuse_trace.db",
+            "core.ops.unified_trace.trace_builder.db",
             SimpleNamespace(engine=sqlite3_session.get_bind(), session=sqlite3_session),
         )
 
@@ -223,7 +223,7 @@ class TestLangfuseTraceCases:
 
         mock_factory = MagicMock()
         mock_factory.create_workflow_node_execution_repository.return_value = repo
-        monkeypatch.setattr("dify_trace_langfuse.langfuse_trace.DifyCoreRepositoryFactory", mock_factory)
+        monkeypatch.setattr("core.ops.unified_trace.trace_builder.WorkflowRepositoryFactory", mock_factory)
 
         monkeypatch.setattr(trace_instance, "get_service_account_with_tenant", lambda app_id: MagicMock())
 
@@ -290,14 +290,14 @@ class TestLangfuseTraceCases:
         )
 
         monkeypatch.setattr(
-            "dify_trace_langfuse.langfuse_trace.db",
+            "core.ops.unified_trace.trace_builder.db",
             SimpleNamespace(engine=sqlite3_session.get_bind(), session=sqlite3_session),
         )
         repo = MagicMock()
         repo.get_by_workflow_execution.return_value = []
         mock_factory = MagicMock()
         mock_factory.create_workflow_node_execution_repository.return_value = repo
-        monkeypatch.setattr("dify_trace_langfuse.langfuse_trace.DifyCoreRepositoryFactory", mock_factory)
+        monkeypatch.setattr("core.ops.unified_trace.trace_builder.WorkflowRepositoryFactory", mock_factory)
         monkeypatch.setattr(trace_instance, "get_service_account_with_tenant", lambda app_id: MagicMock())
 
         trace_instance.add_trace = MagicMock()
@@ -338,7 +338,7 @@ class TestLangfuseTraceCases:
             SimpleNamespace(engine=sqlite3_session.get_bind(), session=sqlite3_session),
         )
 
-        with pytest.raises(ValueError, match="No app_id found in trace_info metadata"):
+        with pytest.raises(ValueError, match="No app_id found in workflow trace metadata"):
             trace_instance.workflow_trace(trace_info)
 
     @staticmethod
@@ -764,9 +764,9 @@ class TestLangfuseTraceCases:
         repo.get_by_workflow_execution.return_value = [node]
         mock_factory = MagicMock()
         mock_factory.create_workflow_node_execution_repository.return_value = repo
-        monkeypatch.setattr("dify_trace_langfuse.langfuse_trace.DifyCoreRepositoryFactory", mock_factory)
+        monkeypatch.setattr("core.ops.unified_trace.trace_builder.WorkflowRepositoryFactory", mock_factory)
         monkeypatch.setattr(
-            "dify_trace_langfuse.langfuse_trace.db",
+            "core.ops.unified_trace.trace_builder.db",
             SimpleNamespace(engine=sqlite3_session.get_bind(), session=sqlite3_session),
         )
         monkeypatch.setattr(trace_instance, "get_service_account_with_tenant", lambda app_id: MagicMock())
@@ -891,9 +891,9 @@ class TestLangfuseTraceCasesUnitTests:
                 patch.object(trace, "add_span"),
                 patch.object(trace, "add_generation") as add_generation,
                 patch.object(trace, "get_service_account_with_tenant", return_value=MagicMock()),
-                patch("dify_trace_langfuse.langfuse_trace.db", MagicMock()),
+                patch("core.ops.unified_trace.trace_builder.db", MagicMock()),
                 patch(
-                    "dify_trace_langfuse.langfuse_trace.DifyCoreRepositoryFactory.create_workflow_node_execution_repository",
+                    "core.ops.unified_trace.trace_builder.WorkflowRepositoryFactory.create_workflow_node_execution_repository",
                     return_value=repository,
                 ),
             ):

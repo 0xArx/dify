@@ -1,7 +1,7 @@
 import type { TestAgentResultTab, TestAgentRun } from './use-test-run'
 import { cn } from '@langgenius/dify-ui/cn'
 import { StatusDot } from '@langgenius/dify-ui/status-dot'
-import { Tabs, TabsList, TabsPanel, TabsTab } from '@langgenius/dify-ui/tabs'
+import { Tabs, TabsIndicator, TabsList, TabsPanel, TabsTab } from '@langgenius/dify-ui/tabs'
 import { useTranslation } from 'react-i18next'
 import StatusContainer from '@/app/components/workflow/run/status-container'
 import { ExternalAgentInvocationTrace } from '../../invocation-trace'
@@ -10,6 +10,26 @@ import { TestAgentOutputValue } from './result-output'
 
 const isTokenCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+
+export function TestAgentCompletionAnnouncement({ status }: { status?: TestAgentRun['status'] }) {
+  const { t } = useTranslation(['agentRoster'])
+  const message =
+    status === 'succeeded'
+      ? t(($) => $['external.overview.testRun.finishedToast'])
+      : status === 'failed' || status === 'error'
+        ? t(($) => $['external.overview.testRun.failedToast'])
+        : status === 'stopped'
+          ? t(($) => $['external.overview.testRun.stopped'])
+          : status === 'ended'
+            ? t(($) => $['external.overview.testRun.endedDescription'])
+            : ''
+
+  return (
+    <p aria-live="polite" aria-atomic="true" className="sr-only">
+      {message}
+    </p>
+  )
+}
 
 export function TestAgentResults({
   run,
@@ -58,6 +78,7 @@ export function TestAgentResults({
     <div className="flex shrink-0 flex-col gap-4">
       <StatusContainer
         status={failed ? 'failed' : stopping ? 'running' : ended ? 'stopped' : run.status}
+        announceChanges={false}
       >
         <dl className="relative grid grid-cols-3 gap-2">
           <div>
@@ -139,6 +160,7 @@ export function TestAgentResults({
           <TabsTab value="tracing" className="pt-2 pb-2.5 system-sm-semibold-uppercase">
             {t(($) => $['external.overview.tracing'])}
           </TabsTab>
+          <TabsIndicator />
         </TabsList>
         <TabsPanel value="result" className="pt-3">
           {succeeded && outputs ? (
@@ -168,11 +190,9 @@ export function TestAgentResults({
         </TabsPanel>
         <TabsPanel value="tracing" className="space-y-1 pt-2">
           {run.tracing ? (
-            <ExternalAgentInvocationTrace
-              key={run.currentInvocationId}
-              invocationId={run.currentInvocationId}
-              enabled={tab === 'tracing'}
-            />
+            tab === 'tracing' && (
+              <ExternalAgentInvocationTrace invocationId={run.currentInvocationId} />
+            )
           ) : (
             <p className="py-0.5 body-xs-regular text-text-tertiary">
               {t(($) => $['external.overview.testRun.tracingOff'])}

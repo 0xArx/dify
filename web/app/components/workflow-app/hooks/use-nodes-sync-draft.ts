@@ -29,12 +29,9 @@ import {
 import { useWorkflowStore } from '@/app/components/workflow/store'
 import { BlockEnum } from '@/app/components/workflow/types'
 import { normalizeWorkflowNodes } from '@/app/components/workflow/utils/normalize-workflow-nodes'
+import { reportRequestError } from '@/app/query-error-toast'
 import { API_PREFIX } from '@/config'
-import { asRecord } from '@/features/agent-v2/external-agent/model'
-import {
-  isExternalAgentWorkflowBinding,
-  isExternalAgentWorkflowPreviewData,
-} from '@/features/agent-v2/external-agent/workflow-preview/types'
+import { hydratePendingExternalAgentBindings } from '@/features/agent-v2/external-agent/workflow-preview/hydrate-bindings'
 import { useSerialAsyncCallback } from '@/hooks/use-serial-async-callback'
 import { isAppDeletingOrDeleted } from '@/service/app-deletion'
 import { consoleClient, consoleQuery } from '@/service/console'
@@ -213,17 +210,16 @@ const useNodesSyncDraftBase = (getNodesReadOnly: () => boolean) => {
         // CRDT updates do not carry the persisted revision from another collaborator's save.
         const hashBeforeRefresh = workflowStore.getState().syncWorkflowDraftHash
         const [error, draft] = await safe(
-          consoleClient.apps.byAppId.workflows.draft.get(
-            { params: { app_id: baseParams.appId } },
-            { context: { silent: true } },
-          ),
+          consoleClient.apps.byAppId.workflows.draft.get({ params: { app_id: baseParams.appId } }),
         )
         if (!canSaveEmptyGraph()) {
           callback?.onSettled?.()
           return null
         }
         if (error || !Array.isArray(draft.graph.nodes) || !Array.isArray(draft.graph.edges)) {
-          callback?.onError?.()
+          // A caller that passes `onError` presents the failure; an autosave has no other owner.
+          if (error && !callback?.onError) reportRequestError(error)
+          callback?.onError?.(error ?? undefined)
           callback?.onSettled?.()
           return null
         }
@@ -290,61 +286,30 @@ const useNodesSyncDraftBase = (getNodesReadOnly: () => boolean) => {
         }
 
         const [error, res, isDefined] = await safe(
-          consoleClient.apps.byAppId.workflows.draft.post(
-            { params: { app_id: baseParams.appId }, body },
-            { context: { silent: true } },
-          ),
+          consoleClient.apps.byAppId.workflows.draft.post({
+            params: { app_id: baseParams.appId },
+            body,
+          }),
         )
         if (error) {
           const { isWorkflowDataLoaded } = workflowStore.getState()
           if (shouldSkipDraftSync(appId, isWorkflowDataLoaded)) return null
 
-          if (isDefined && error.code === 'draft_workflow_not_sync' && !notRefreshWhenSyncError)
-            handleRefreshWorkflowDraft(true)
-          callback?.onError?.()
+          const isDraftNotSync = isDefined && error.code === 'draft_workflow_not_sync'
+          if (isDraftNotSync && !notRefreshWhenSyncError) handleRefreshWorkflowDraft(true)
+          // A conflict reloads the draft; a caller that passes `onError` presents other failures.
+          if (!isDraftNotSync && !callback?.onError) reportRequestError(error)
+          callback?.onError?.(error)
           return null
         }
 
         setSyncWorkflowDraftHash(res.hash, baseParams.params.graph)
         setDraftUpdatedAt(res.updated_at)
-        const hasPendingExternalBinding = baseParams.params.graph.nodes.some(
-          (node) =>
-            isExternalAgentWorkflowPreviewData(node.data) &&
-            node.data.agent_binding?.agent_id &&
-            !node.data.agent_binding.binding_epoch,
+        await hydratePendingExternalAgentBindings(
+          baseParams.appId,
+          baseParams.params.graph.nodes,
+          () => (isMountedRef.current ? collaborativeWorkflow.getState() : undefined),
         )
-        if (hasPendingExternalBinding) {
-          const [readError, draft] = await safe(
-            consoleClient.apps.byAppId.workflows.draft.get(
-              { params: { app_id: baseParams.appId } },
-              { context: { silent: true } },
-            ),
-          )
-          if (!readError && Array.isArray(draft.graph.nodes) && isMountedRef.current) {
-            const serverBindings = new Map(
-              draft.graph.nodes.map((value) => {
-                const node = asRecord(value)
-                return [node.id, asRecord(asRecord(node.data).agent_binding)]
-              }),
-            )
-            const current = collaborativeWorkflow.getState()
-            // Only hydrate server-owned bindings, so edits made while saving stay intact.
-            current.setNodes(
-              current.nodes.map((node) => {
-                if (!isExternalAgentWorkflowPreviewData(node.data)) return node
-                const binding = serverBindings.get(node.id)
-                if (
-                  !isExternalAgentWorkflowBinding(binding) ||
-                  !binding.binding_epoch ||
-                  binding.agent_id !== node.data.agent_binding?.agent_id ||
-                  node.data.agent_binding?.binding_epoch
-                )
-                  return node
-                return { ...node, data: { ...node.data, agent_binding: binding } }
-              }),
-            )
-          }
-        }
         callback?.onSuccess?.()
         return { hash: res.hash, updatedAt: res.updated_at }
       } finally {
@@ -424,9 +389,13 @@ const useNodesSyncDraftBase = (getNodesReadOnly: () => boolean) => {
         setDraftUpdatedAt(result.updatedAt)
         callback?.onSuccess?.()
         return result
-      } catch {
+      } catch (error) {
         const { isWorkflowDataLoaded } = workflowStore.getState()
-        if (!shouldSkipDraftSync(appId, isWorkflowDataLoaded)) callback?.onError?.()
+        if (!shouldSkipDraftSync(appId, isWorkflowDataLoaded)) {
+          // The collaboration leader saved nothing; an autosave has no other owner.
+          if (!callback?.onError) reportRequestError(error)
+          callback?.onError?.(error)
+        }
         return null
       } finally {
         callback?.onSettled?.()

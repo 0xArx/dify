@@ -3,39 +3,48 @@ import { page } from 'vite-plus/test/browser'
 import { toast } from '@/app/notifications'
 import { createExternalAgentCapabilities } from '@/test/console/external-agents'
 import { createDeferred } from '@/test/deferred'
+import { setupFakeApi } from '@/test/fake-api'
 import { act } from '@/test/react-act'
-import { guardUnexpectedFetch } from '@/test/unexpected-fetch'
-import { renderTestPanel, testResult } from './test-run-fixture'
+import { renderTestPanel, testResult, waitForTestPageLeave } from './test-run-fixture'
 
 // boundary: real translations and real form/attachment controls remain mounted.
 vi.mock('react-i18next', async (importOriginal) => importOriginal())
-const api = vi.hoisted(() => ({
-  upload: vi.fn(),
-  paste: vi.fn(),
-  release: vi.fn(),
-  start: vi.fn(),
-  leave: vi.fn(),
-  capabilities: vi.fn(),
-}))
-// boundary: the generated service transport supplies actual lease DTOs at its public boundary.
-vi.mock('@/service/console', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/service/console')>()
-  const { withConsoleClientResponses, withConsoleResponses } =
-    await import('@/test/console/service-responses')
-  return {
-    ...actual,
-    consoleClient: withConsoleClientResponses(actual.consoleClient, {
-      'externalAgentTests.leavePage.post': api.leave,
-    }),
-    consoleQuery: withConsoleResponses(actual.consoleQuery, {
-      'externalAgents.capabilities.get': api.capabilities,
-      'externalAgents.byAgentId.testFiles.post': api.upload,
-      'externalAgents.byAgentId.testFiles.pasteLink.post': api.paste,
-      'externalAgents.byAgentId.testFiles.byLeaseId.delete': api.release,
-      'externalAgents.byAgentId.tests.post': api.start,
-    }),
-  }
+const fake = setupFakeApi({
+  console: {
+    externalAgents: {
+      capabilities: { get: () => createExternalAgentCapabilities() },
+      byAgentId: {
+        testFiles: {
+          post: () => lease(),
+          pasteLink: { post: () => lease() },
+          byLeaseId: { delete: () => undefined },
+        },
+        tests: { post: () => testResult('succeeded') },
+      },
+    },
+    externalAgentTests: { leavePage: { post: () => ({ result: 'success' as const }) } },
+  },
 })
+const api = {
+  get capabilities() {
+    return fake.console.externalAgents.capabilities.get
+  },
+  get upload() {
+    return fake.console.externalAgents.byAgentId.testFiles.post
+  },
+  get paste() {
+    return fake.console.externalAgents.byAgentId.testFiles.pasteLink.post
+  },
+  get release() {
+    return fake.console.externalAgents.byAgentId.testFiles.byLeaseId.delete
+  },
+  get start() {
+    return fake.console.externalAgents.byAgentId.tests.post
+  },
+  get leave() {
+    return fake.console.externalAgentTests.leavePage.post
+  },
+}
 const panel = () => page.getByRole('dialog', { name: 'Test agent', exact: true })
 const pasteDialog = () => page.getByRole('dialog', { name: 'Paste file link', exact: true })
 function lease(overrides: Partial<ExternalTestFileResponse> = {}): ExternalTestFileResponse {
@@ -59,15 +68,39 @@ async function pasteLink() {
   await pasteDialog().getByRole('button', { name: 'Add', exact: true }).click()
   await expect.element(pasteDialog()).not.toBeInTheDocument()
 }
+waitForTestPageLeave(() => api.leave)
+
 beforeEach(({ onTestFinished }) => {
-  onTestFinished(guardUnexpectedFetch())
   onTestFinished(() => toast.dismiss())
-  api.capabilities.mockReset().mockResolvedValue(createExternalAgentCapabilities())
-  api.upload.mockReset().mockResolvedValue(lease())
-  api.paste.mockReset().mockResolvedValue(lease())
-  api.release.mockReset().mockResolvedValue(undefined)
-  api.start.mockReset().mockResolvedValue(testResult('succeeded'))
-  api.leave.mockReset().mockResolvedValue({ result: 'success' })
+})
+
+it('shows a file count rejection inside the open link form', async () => {
+  const capabilities = createExternalAgentCapabilities()
+  api.capabilities.mockResolvedValue({
+    ...capabilities,
+    limits: {
+      ...capabilities.limits,
+      files: {
+        max_files: 1,
+        max_document_bytes: 1_000,
+        max_image_bytes: 1_000,
+        max_total_bytes: 1_000,
+      },
+    },
+  })
+  await renderTestPanel()
+  await page.getByRole('button', { name: 'Test agent', exact: true }).click()
+  await pasteLink()
+  await expect.element(panel().getByText('inferred.pdf', { exact: true })).toBeVisible()
+  await panel().getByRole('button', { name: 'Paste file link', exact: true }).click()
+  const link = pasteDialog().getByRole('textbox', { name: 'File link', exact: true })
+  await link.fill('https://files.example.test/extra.pdf')
+  await pasteDialog().getByRole('button', { name: 'Add', exact: true }).click()
+  await expect
+    .element(pasteDialog().getByRole('alert'))
+    .toHaveTextContent('Choose at most 1 files.')
+  await expect.element(link).toHaveValue('https://files.example.test/extra.pdf')
+  expect(api.paste).toHaveBeenCalledTimes(1)
 })
 
 it.each([
@@ -83,7 +116,7 @@ it.each([
     mediaType: 'application/pdf',
     size: 100,
     documentLimit: 4,
-    error: 'The file exceeds the 4 B limit.',
+    error: 'The file exceeds the 4.00 bytes limit.',
   },
 ])(
   'validates $name and retains the URL for a real retry',
@@ -103,9 +136,8 @@ it.each([
     })
     api.paste
       .mockResolvedValueOnce(lease({ media_type: mediaType, size }))
-      .mockResolvedValue(lease({ size: 2 }))
-    const rendered = await renderTestPanel()
-    onTestFinished(() => rendered.queryClient.clear())
+      .mockResolvedValue(lease({ size: 2, media_type: 'Application/X-PDF; charset=binary' }))
+    await renderTestPanel()
     await page.getByRole('button', { name: 'Test agent', exact: true }).click()
     await panel().getByRole('textbox', { name: 'Task', exact: true }).fill('Read this file.')
     await pasteLink()
@@ -131,6 +163,10 @@ it.each([
       url: 'https://files.example.test/download?id=1',
       page_session_id: expect.any(String),
     })
+    await panel().getByRole('button', { name: 'Run test', exact: true }).click()
+    await expect
+      .poll(() => api.start.mock.calls[0]?.[0].body.input_lease_ids)
+      .toEqual([lease().lease_id])
   },
 )
 
@@ -152,8 +188,7 @@ it('validates a late pasted response against the current concurrent local upload
   })
   api.paste.mockReturnValue(pasted.promise)
   api.upload.mockReturnValue(uploaded.promise)
-  const rendered = await renderTestPanel()
-  onTestFinished(() => rendered.queryClient.clear())
+  await renderTestPanel()
   await page.getByRole('button', { name: 'Test agent', exact: true }).click()
   await panel().getByRole('textbox', { name: 'Task', exact: true }).fill('Read both files.')
   await pasteLink()
@@ -163,7 +198,9 @@ it('validates a late pasted response against the current concurrent local upload
   await expect.poll(() => api.upload.mock.calls.length).toBe(1)
   await act(async () => pasted.resolve(lease()))
   await expect
-    .element(panel().getByText('The selected files exceed the 150 B total limit.', { exact: true }))
+    .element(
+      panel().getByText('The selected files exceed the 150.00 bytes total limit.', { exact: true }),
+    )
     .toBeVisible()
   await act(async () =>
     uploaded.resolve(

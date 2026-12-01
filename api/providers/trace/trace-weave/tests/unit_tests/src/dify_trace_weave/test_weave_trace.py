@@ -530,9 +530,9 @@ class TestWorkflowTrace:
         mock_factory = MagicMock()
         mock_factory.create_workflow_node_execution_repository.return_value = repo
 
-        monkeypatch.setattr("dify_trace_weave.weave_trace.DifyCoreRepositoryFactory", mock_factory)
-        monkeypatch.setattr("dify_trace_weave.weave_trace.sessionmaker", lambda bind: MagicMock())
-        monkeypatch.setattr("dify_trace_weave.weave_trace.db", MagicMock(engine="engine"))
+        monkeypatch.setattr("core.ops.unified_trace.trace_builder.WorkflowRepositoryFactory", mock_factory)
+        monkeypatch.setattr("core.ops.unified_trace.trace_builder.sessionmaker", lambda bind: MagicMock())
+        monkeypatch.setattr("core.ops.unified_trace.trace_builder.db", MagicMock(engine="engine"))
         return repo
 
     def test_workflow_trace_no_nodes_no_message_id(self, trace_instance, monkeypatch: pytest.MonkeyPatch):
@@ -639,15 +639,15 @@ class TestWorkflowTrace:
 
     def test_workflow_trace_missing_app_id_raises(self, trace_instance, monkeypatch: pytest.MonkeyPatch):
         """Raises ValueError when app_id is missing from metadata."""
-        monkeypatch.setattr("dify_trace_weave.weave_trace.sessionmaker", lambda bind: MagicMock())
-        monkeypatch.setattr("dify_trace_weave.weave_trace.db", MagicMock(engine="engine"))
+        monkeypatch.setattr("core.ops.unified_trace.trace_builder.sessionmaker", lambda bind: MagicMock())
+        monkeypatch.setattr("core.ops.unified_trace.trace_builder.db", MagicMock(engine="engine"))
 
         trace_info = _make_workflow_trace_info(
             message_id=None,
             metadata={"user_id": "u1"},  # no app_id
         )
 
-        with pytest.raises(ValueError, match="No app_id found in trace_info metadata"):
+        with pytest.raises(ValueError, match="No app_id found in workflow trace metadata"):
             trace_instance.workflow_trace(trace_info)
 
     def test_workflow_trace_start_time_none_defaults_to_now(self, trace_instance, monkeypatch: pytest.MonkeyPatch):

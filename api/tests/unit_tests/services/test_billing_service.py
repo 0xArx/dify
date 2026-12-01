@@ -15,6 +15,7 @@ Tests follow the Arrange-Act-Assert pattern for clarity.
 
 import json
 import logging
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import MagicMock, call, patch
@@ -22,11 +23,20 @@ from unittest.mock import MagicMock, call, patch
 import httpx
 import pytest
 import tenacity
+from pydantic import ValidationError
 from werkzeug.exceptions import InternalServerError
 
 from enums import CloudPlan
 from models import Account, Tenant
-from services.billing_service import BillingService, TokenerBootstrapUpstreamError, _BillingHTTPStatusError
+from services import billing_service
+from services.billing_client import billing
+from services.billing_service import (
+    BillingService,
+    QuotaCommitResult,
+    QuotaReleaseResult,
+    TokenerBootstrapUpstreamError,
+    _BillingHTTPStatusError,
+)
 from services.errors.billing import (
     BillingUpstreamInvalidResponseError,
     BillingUpstreamUnavailableError,
@@ -1154,10 +1164,10 @@ class TestBillingServiceSubscriptionInfo:
         error = _BillingHTTPStatusError("sanitized", status, code)
         with (
             patch.object(BillingService, "_send_quota_request", side_effect=error),
-            pytest.raises(_BillingHTTPStatusError) as exc_info,
+            pytest.raises(BillingUpstreamUnavailableError if status >= 500 else _BillingHTTPStatusError) as exc_info,
         ):
             BillingService.quota_get_balance(TENANT_ID, feature_key)
-        assert exc_info.value is error
+        assert (exc_info.value.__cause__ if status >= 500 else exc_info.value) is error
 
     def test_get_knowledge_rate_limit_with_defaults(self, mock_send_request):
         """Test knowledge rate limit retrieval with default values."""
@@ -1208,30 +1218,20 @@ class TestBillingServiceSubscriptionInfo:
             params={"plan": plan, "interval": interval, "prefilled_email": email, "tenant_id": tenant_id},
         )
 
-    def test_get_model_provider_payment_link(self, mock_send_request):
-        """Test model provider payment link generation."""
-        # Arrange
-        provider_name = "openai"
-        tenant_id = "tenant-123"
-        account_id = "account-456"
-        email = "user@example.com"
-        expected_response = {"payment_link": "https://payment.example.com/provider"}
-        mock_send_request.return_value = expected_response
+    def test_get_model_provider_payment_link(self):
+        """Send the deprecated checkout request using the typed Billing operation."""
+        reply = billing.GetModelProviderPaymentLinkReply(url="https://payment.example.com/provider")
+        with patch.object(billing, "model_provider_get_model_provider_payment_link", return_value=reply) as checkout:
+            result = BillingService.get_model_provider_payment_link(
+                "openai", "tenant-123", "account-456", "user@example.com"
+            )
 
-        # Act
-        result = BillingService.get_model_provider_payment_link(provider_name, tenant_id, account_id, email)
-
-        # Assert
-        assert result == expected_response
-        mock_send_request.assert_called_once_with(
-            "GET",
-            "/model-provider/payment-link",
-            params={
-                "provider_name": provider_name,
-                "tenant_id": tenant_id,
-                "account_id": account_id,
-                "prefilled_email": email,
-            },
+        assert result == reply
+        checkout.assert_called_once_with(
+            provider_name="openai",
+            tenant_id="tenant-123",
+            account_id="account-456",
+            prefilled_email="user@example.com",
         )
 
     def test_get_invoices(self):
@@ -1843,6 +1843,88 @@ class TestBillingServiceAccountManagement:
         mock_send_request.assert_called_once_with(
             "POST", "/account/delete-feedback", json={"email": email, "feedback": feedback}
         )
+
+    @pytest.mark.parametrize(
+        ("status_code", "error_type"),
+        [
+            (409, BillingUpstreamInvalidResponseError),
+            (429, BillingUpstreamUnavailableError),
+            (503, BillingUpstreamUnavailableError),
+        ],
+    )
+    def test_quota_commit_classifies_permanent_and_retryable_http_errors(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        config_overrides: Callable[..., None],
+        status_code: int,
+        error_type: type[Exception],
+    ) -> None:
+        monkeypatch.setattr(BillingService, "quota_base_url", "https://quota.example.com/v1")
+        with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(status_code))) as client:
+            monkeypatch.setattr(billing_service, "_http_client", client)
+            with pytest.raises(error_type):
+                BillingService.quota_commit(
+                    tenant_id="t1",
+                    feature_key="trigger_event",
+                    reservation_id="rid-1",
+                    actual_amount=1,
+                )
+
+    @pytest.mark.parametrize(
+        ("status_code", "error_type"),
+        [
+            (409, BillingUpstreamInvalidResponseError),
+            (429, BillingUpstreamUnavailableError),
+            (503, BillingUpstreamUnavailableError),
+        ],
+    )
+    def test_quota_release_classifies_permanent_and_retryable_http_errors(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        config_overrides: Callable[..., None],
+        status_code: int,
+        error_type: type[Exception],
+    ) -> None:
+        monkeypatch.setattr(BillingService, "quota_base_url", "https://quota.example.com/v1")
+        with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(status_code))) as client:
+            monkeypatch.setattr(billing_service, "_http_client", client)
+            with pytest.raises(error_type):
+                BillingService.quota_release(
+                    tenant_id="t1",
+                    feature_key="trigger_event",
+                    reservation_id="rid-1",
+                )
+
+    @pytest.mark.parametrize("operation", ["commit", "release"])
+    def test_quota_settlement_treats_unknown_success_response_as_retryable(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        config_overrides: Callable[..., None],
+        operation: str,
+    ) -> None:
+        monkeypatch.setattr(BillingService, "quota_base_url", "https://quota.example.com/v1")
+        response = {"unexpected": "response"}
+
+        def settle() -> QuotaCommitResult | QuotaReleaseResult:
+            if operation == "commit":
+                return BillingService.quota_commit(
+                    tenant_id="t1",
+                    feature_key="trigger_event",
+                    reservation_id="rid-1",
+                    actual_amount=1,
+                )
+            return BillingService.quota_release(
+                tenant_id="t1",
+                feature_key="trigger_event",
+                reservation_id="rid-1",
+            )
+
+        with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=response))) as client:
+            monkeypatch.setattr(billing_service, "_http_client", client)
+            with pytest.raises(BillingUpstreamUnavailableError) as exc_info:
+                settle()
+
+        assert isinstance(exc_info.value.__cause__, ValidationError)
 
 
 class TestBillingServiceCacheManagement:
