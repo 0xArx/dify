@@ -35,7 +35,7 @@
   "external.connection.conflict.loadFailed": "नवीनतम कनेक्शन लोड नहीं हो सका। आगे बढ़ने से पहले फिर से कोशिश करें।",
   "external.connection.conflict.profile": "प्रोटोकॉल प्रोफ़ाइल",
   "external.connection.conflict.property": "प्रॉपर्टी",
-  "external.connection.conflict.savedBy": "{{name}} ने {{time}} सहेजा",
+  "external.connection.conflict.savedBy": "{{time}} {{name}} द्वारा सहेजा गया",
   "external.connection.conflict.savedByOnly": "{{name}} ने सहेजा",
   "external.connection.conflict.title": "इस कनेक्शन को किसी और ने अपडेट किया है।",
   "external.connection.conflict.yourChanges": "आपके बदलाव",

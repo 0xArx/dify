@@ -35,7 +35,7 @@
   "external.connection.conflict.loadFailed": "Die neueste Verbindung konnte nicht geladen werden. Versuchen Sie es erneut, bevor Sie fortfahren.",
   "external.connection.conflict.profile": "Protokollprofil",
   "external.connection.conflict.property": "Eigenschaft",
-  "external.connection.conflict.savedBy": "Von {{name}} {{time}} gespeichert",
+  "external.connection.conflict.savedBy": "Gespeichert von {{name}} {{time}}",
   "external.connection.conflict.savedByOnly": "Gespeichert von {{name}}",
   "external.connection.conflict.title": "Diese Verbindung wurde von jemand anderem aktualisiert.",
   "external.connection.conflict.yourChanges": "Ihre Änderungen",

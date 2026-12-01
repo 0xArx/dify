@@ -37,7 +37,7 @@
   "external.connection.conflict.loadFailed": "Najnovejše povezave ni bilo mogoče naložiti. Pred nadaljevanjem poskusite znova.",
   "external.connection.conflict.profile": "Profil protokola",
   "external.connection.conflict.property": "Lastnost",
-  "external.connection.conflict.savedBy": "Shranjeno: {{name}}, {{time}}",
+  "external.connection.conflict.savedBy": "Shranjeno s strani {{name}} {{time}}",
   "external.connection.conflict.savedByOnly": "Shranjeno: {{name}}",
   "external.connection.conflict.title": "To povezavo je posodobil nekdo drug.",
   "external.connection.conflict.yourChanges": "Vaše spremembe",

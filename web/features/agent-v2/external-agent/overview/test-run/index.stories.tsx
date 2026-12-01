@@ -14,6 +14,7 @@ const result: TestAgentRun = {
     outputs: { text: 'The contract requires review of the payment deadline.' },
     error_code: null,
     error_message: null,
+    metadata: {},
     statistics: {
       elapsed_time: 4.2,
       total_tokens: null,
@@ -21,7 +22,6 @@ const result: TestAgentRun = {
       token_reporting_numerator: 0,
       token_reporting_denominator: 1,
     },
-    metadata: {},
   },
 }
 const meta = {

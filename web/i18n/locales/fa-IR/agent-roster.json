@@ -35,7 +35,7 @@
   "external.connection.conflict.loadFailed": "بارگیری جدیدترین اتصال ممکن نشد. پیش از ادامه دوباره تلاش کنید.",
   "external.connection.conflict.profile": "نمایه پروتکل",
   "external.connection.conflict.property": "ویژگی",
-  "external.connection.conflict.savedBy": "ذخیره‌شده توسط {{name}} {{time}}",
+  "external.connection.conflict.savedBy": "{{time}} توسط {{name}} ذخیره شد",
   "external.connection.conflict.savedByOnly": "ذخیره‌شده توسط {{name}}",
   "external.connection.conflict.title": "این اتصال توسط شخص دیگری به‌روزرسانی شده است.",
   "external.connection.conflict.yourChanges": "تغییرات شما",

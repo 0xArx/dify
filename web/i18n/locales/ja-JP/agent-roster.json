@@ -35,7 +35,7 @@
   "external.connection.conflict.loadFailed": "最新の接続を読み込めませんでした。続行する前に再試行してください。",
   "external.connection.conflict.profile": "プロトコルプロファイル",
   "external.connection.conflict.property": "項目",
-  "external.connection.conflict.savedBy": "{{name}} が {{time}}に保存",
+  "external.connection.conflict.savedBy": "{{time}}に{{name}}が保存",
   "external.connection.conflict.savedByOnly": "{{name}} が保存",
   "external.connection.conflict.title": "この接続は他のユーザーによって更新されました。",
   "external.connection.conflict.yourChanges": "自分の変更",

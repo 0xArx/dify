@@ -37,7 +37,7 @@
   "external.connection.conflict.loadFailed": "Nie udało się wczytać najnowszego połączenia. Spróbuj ponownie przed kontynuowaniem.",
   "external.connection.conflict.profile": "Profil protokołu",
   "external.connection.conflict.property": "Właściwość",
-  "external.connection.conflict.savedBy": "Zapisano przez {{name}} {{time}}",
+  "external.connection.conflict.savedBy": "Zapisane przez {{name}} {{time}}",
   "external.connection.conflict.savedByOnly": "Zapisano przez {{name}}",
   "external.connection.conflict.title": "To połączenie zostało zaktualizowane przez inną osobę.",
   "external.connection.conflict.yourChanges": "Twoje zmiany",
