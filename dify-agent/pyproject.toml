@@ -37,6 +37,10 @@ server = [
     "uvicorn[standard]==0.46.0",
 ]
 
+[tool.uv.sources]
+# Draft only: use the upstream ExternalWait implementation until a release contains it.
+graphon = { url = "https://github.com/langgenius/graphon/archive/58e5c313c8518b25d7db353c0a3262eebfb00186.tar.gz" }
+
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["dify_agent*", "shellctl*"]

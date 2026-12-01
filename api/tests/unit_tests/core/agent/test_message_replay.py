@@ -22,6 +22,7 @@ from graphon.model_runtime.entities import (
 )
 from models.model import Conversation, Message
 from services.workflow_run_agg import WorkflowRunAgg
+from tests.unit_tests.core.workflow.knowledge_retrieval_test_utils import make_knowledge_retriever
 
 
 @pytest.mark.usefixtures("agent_runtime_app")
@@ -42,6 +43,7 @@ def test_tool_rounds_preserve_model_messages(
     runner_class = CotChatAgentRunner if mode == "react" else FunctionCallAgentRunner
     runner = runner_class(
         execution_driver=WorkflowRunAgg.run,
+        knowledge_retrieval=make_knowledge_retriever(),
         session=sqlite_session,
         tenant_id=app_config.tenant_id,
         application_generate_entity=agent_generate_entity,
