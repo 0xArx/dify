@@ -3,11 +3,11 @@
 from datetime import datetime
 
 from celery import shared_task
+from flask import render_template
 
 from configs import dify_config
 from extensions.ext_mail import mail
 from libs.datetime_utils import ensure_naive_utc
-from libs.email_i18n import EmailType, get_email_i18n_service
 from services.retention.log_export_notification import log_export_download_url
 from services.retention.log_export_task import LogExportKind
 
@@ -39,15 +39,21 @@ def send_log_export_ready_email_task(
         tenant_id=tenant_id, app_id=app_id, export_kind=kind
     )
     expiration = ensure_naive_utc(datetime.fromisoformat(expires_at))
-    get_email_i18n_service().send_email(
-        email_type=EmailType.LOG_EXPORT_READY,
-        language_code=account.interface_language or "en-US",
+    # Log export is specific to the SaaS deployment and keeps its existing copy and fallback.
+    locale, subject = (
+        ("zh-CN", "日志导出已完成")
+        if account.interface_language == "zh-Hans"
+        else ("en-US", "Your log export is ready")
+    )
+    mail.send(
         to=account.email,
-        template_context={
-            "app_name": app_name,
-            "download_url": url,
-            "expires_at": expiration.strftime("%Y-%m-%d %H:%M UTC"),
-        },
+        subject=subject,
+        html=render_template(
+            f"log_export_ready_template_{locale}.html",
+            app_name=app_name,
+            download_url=url,
+            expires_at=expiration.strftime("%Y-%m-%d %H:%M UTC"),
+        ),
     )
 
 
